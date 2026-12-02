@@ -520,6 +520,9 @@ fieldset.visibility legend { font-size: 13px; font-weight: 500; padding: 0; marg
 .place-dialog .link-filter { margin-bottom: 6px; width: 100%; padding: 7px 10px; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper); font-size: 14px; color: var(--ink); }
 .place-dialog .link-filter:focus-visible { outline: none; }
 .place-list.link-list { max-height: 52vh; }
+.place-dialog .link-address { display: flex; gap: 8px; margin: 10px 0 4px; }
+.place-dialog .link-address input { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper); font-size: 14px; color: var(--ink); }
+.place-dialog .link-or { margin: 14px 0 6px; font-size: 14px; font-weight: 600; }
 .place-list.link-list button { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; width: 100%; border: 0; background: none; text-align: left; padding: 5px 8px; border-radius: 5px; cursor: pointer; font: inherit; color: var(--ink); }
 .place-list.link-list button:hover { background: var(--teal-soft); }
 .place-list.link-list button .small-text { overflow-wrap: anywhere; }

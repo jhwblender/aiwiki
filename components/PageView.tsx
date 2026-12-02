@@ -281,13 +281,14 @@ export default function PageView({
   }
 
   // The selected text becomes the link's label; an empty selection inserts a link at the caret.
-  function linkPicked(picked: string) {
+  function linkPicked(picked: string, web = false) {
     setPickingLink(false);
     const area = bodyArea.current;
     const start = area ? area.selectionStart : draft.length;
     const end = area ? area.selectionEnd : start;
     const label = draft.slice(start, end).replace(/\s+/g, ' ').trim();
-    const link = label ? `[[${picked}|${label}]]` : `[[${picked}]]`;
+    const shown = (label || picked.replace(/^mailto:/i, '')).replace(/[[\]]/g, '\\$&');
+    const link = web ? `[${shown}](<${picked}>)` : label ? `[[${picked}|${label}]]` : `[[${picked}]]`;
     setDraft(draft.slice(0, start) + link + draft.slice(end));
     // Put the caret after the link, ready to carry on typing
     requestAnimationFrame(() => {
@@ -406,7 +407,7 @@ export default function PageView({
           onDone={move}
         />
       )}
-      {pickingLink && <LinkDialog self={path} onCancel={() => setPickingLink(false)} onPick={linkPicked} />}
+      {pickingLink && <LinkDialog self={path} onCancel={() => setPickingLink(false)} onPick={linkPicked} onPickAddress={(url) => linkPicked(url, true)} />}
       <div className="title-row">
         <h1 className="doc-title">
           {data.title}
@@ -462,9 +463,6 @@ export default function PageView({
                 <button type="button" className="btn small quiet" aria-pressed={showPreview} onClick={() => setShowPreview(!showPreview)}>
                   {showPreview ? 'Hide preview' : 'Show preview'}
                 </button>
-                <button type="button" className="btn small quiet" onClick={() => setPickingLink(true)}>
-                  Insert link
-                </button>
               </span>
             </div>
             <div className="md-toolbar" role="toolbar" aria-label="Formatting">
@@ -474,6 +472,9 @@ export default function PageView({
               </button>
               <button type="button" className="btn small quiet" title="Italic: *text*" onClick={() => wrap('*', '*', 'italic text')}>
                 Italic
+              </button>
+              <button type="button" className="btn small quiet" title="Link: turn the selected words into a link to a page or web address" onClick={() => setPickingLink(true)}>
+                Link
               </button>
               <button type="button" className="btn small quiet" title="Heading: ## for a section title" onClick={() => linePrefix('## ')}>
                 Heading
@@ -539,7 +540,7 @@ export default function PageView({
                 <code>{'1. item'}</code> — numbered list
               </li>
               <li>
-                <code>{'[[systems/radar]]'}</code> — a link to a page; <code>{'[[systems/radar|Radar]]'}</code> — a link reading Radar
+                <code>{'[[systems/radar]]'}</code> — a link to a page; <code>{'[[systems/radar|Radar]]'}</code> — a link reading Radar; <code>{'[Acme](https://acme.example)'}</code>, a link to a website (the Link button writes these for you)
               </li>
               <li>
                 <code>{'| A | B |'}</code> then <code>{'| --- | --- |'}</code> then rows — a table
