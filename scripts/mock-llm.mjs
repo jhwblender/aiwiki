@@ -367,6 +367,34 @@ const SCENARIOS = [
     reply: 'I proposed moving [[docs/basics/details]] to [[guide/details]].',
   },
   {
+    keyword: 'move the kitchen page and update it',
+    steps: [
+      { name: 'move_page', args: { path: 'house/kitchen', new_path: 'rooms/kitchen', summary: 'Rooms get their own section' } },
+      { name: 'create_page', args: { path: 'rooms/kitchen', content: '# Kitchen\n\nWhat the kitchen has.\n\nThe oven is new.', summary: 'Copy at the new place' } },
+      { name: 'replace_in_page', args: { path: 'rooms/kitchen', old_text: 'The oven is old.', new_text: 'The oven is new.', summary: 'The oven was replaced' } },
+    ],
+    reply: 'I proposed the move and the change.',
+  },
+  {
+    keyword: 'move the garden page and update it',
+    steps: [
+      { name: 'move_page', args: { path: 'house/garden', new_path: 'rooms/garden', summary: 'Rooms get their own section' } },
+      { name: 'create_page', args: { path: 'rooms/garden', content: '# Garden\n\nWhat the garden has.\n\nThe oven is new.', summary: 'Copy at the new place' } },
+      { name: 'replace_in_page', args: { path: 'rooms/garden', old_text: 'The oven is old.', new_text: 'The oven is new.', summary: 'The oven was replaced' } },
+    ],
+    reply: 'I proposed the move and the change.',
+  },
+  {
+    keyword: 'suggest a porch page in rooms',
+    steps: [{ name: 'create_page', args: { path: 'rooms/porch', content: '# Porch\n\nWhat the porch has.\n\nA bench and a swing.', summary: 'New porch page' } }],
+    reply: 'I proposed a porch page.',
+  },
+  {
+    keyword: 'move the porch page please',
+    steps: [{ name: 'move_page', args: { path: 'house/porch', new_path: 'rooms/porch', summary: 'Rooms get their own section' } }],
+    reply: 'I proposed the move.',
+  },
+  {
     keyword: 'diagram the team structure',
     steps: [
       {

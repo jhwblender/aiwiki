@@ -32,6 +32,8 @@ export type PendingSet = {
   // Other files that came in the same message
   alsoSources: SourceInfo[];
   segments: Segment[];
+  // No page here yet, but one is suggested to move here from this path; approving brings it here first
+  movesFrom?: string;
 };
 
 // A suggested move or removal of a whole page, reviewed on that page

@@ -360,8 +360,16 @@ export default function PageView({
   const set = data.pending[setIdx];
   const changeCount = set ? set.segments.filter((s) => s.type === 'change').length : 0;
   const pendingNew = !data.exists && data.pending.length > 0;
+  // Approve all covers a suggested move of this page too: the edits go in first and move with it
+  // (when several moves are suggested, the latest; the others stay to decide on the page's new place)
+  const movingTo = [...data.ops].reverse().find((o) => o.kind === 'move' && !o.stale) ?? null;
   const resolveAll = (action: 'approve' | 'reject') =>
-    guarded(() => post(`/api/proposals/${set!.proposalId}/resolve`, { action, user }));
+    guarded(async () => {
+      await post(`/api/proposals/${set!.proposalId}/resolve`, { action, user });
+      if (action !== 'approve' || !movingTo) return;
+      const d = await post(`/api/ops/${movingTo.opId}`, { action, user });
+      if (d.path) router.push(`/wiki/${d.path}`);
+    });
 
   return (
     <main className={'page' + (dragging ? ' dragging' : '')} {...dropProps}>
@@ -592,9 +600,12 @@ export default function PageView({
                   <div className="muted small-text">
                     {set.conflict
                       ? 'The page was edited in the same place after this was suggested, so it can no longer be applied. Reject it and ask the assistant again if it is still needed.'
+                      : set.movesFrom
+                      ? `The page at ${set.movesFrom} is suggested to move here. Approving brings it here with this text.`
                       : set.isNew
                       ? 'Suggested new page. It is not published until approved.'
                       : `${changeCount} suggested change${changeCount > 1 ? 's' : ''}. Nothing here is published until approved.`}
+                    {!set.conflict && movingTo && ` ${changeCount > 1 ? 'Approve all' : 'Approve'} also moves the page to ${movingTo.newPath}.`}
                   </div>
                 </div>
                 {canApprove && <div className="actions">

@@ -1310,6 +1310,40 @@ try {
   const creationUndone = await api('POST', '/api/history', { action: 'undo', commit: photosCreated.commit, user: 'Kim' });
   check('undoing a creation removes the page again', creationUndone.status === 200 && !fs.existsSync(path.join(wikiDir, 'gallery/photos.md')), JSON.stringify(creationUndone.data));
 
+  // edits written for a page's new place after suggesting its move land on the page where it is, and either order works
+  for (const [name, editsFirst] of [['kitchen', true], ['garden', false]]) {
+    const from = `house/${name}`, to = `rooms/${name}`;
+    await api('PUT', '/api/page', { path: from, content: `# ${name}\n\nWhat the ${name} has.\n\nThe oven is old.\n`, user: 'Kim' });
+    await chat(`Please move the ${name} page and update it`, 'Alex', 'local', `e2e-chat-move-edit-${name}`);
+    const here = await getPage(from);
+    check(`${name}: the edit waits on the page where it is now, beside the move`, here.ops[0]?.kind === 'move' && here.pending.length === 1 && !here.pending[0].isNew,
+      JSON.stringify({ ops: here.ops, pending: here.pending.map((p) => p.summary) }));
+    check(`${name}: nothing is suggested at the new place`, (await getPage(to)).pending.length === 0);
+    if (editsFirst) {
+      await api('POST', `/api/proposals/${here.pending[0].proposalId}/resolve`, { action: 'approve', user: 'Kim' });
+      await api('POST', `/api/ops/${here.ops[0].opId}`, { action: 'approve', user: 'Kim' });
+    } else {
+      await api('POST', `/api/ops/${here.ops[0].opId}`, { action: 'approve', user: 'Kim' });
+      const there = await getPage(to);
+      check(`${name}: the edit moved with the page`, there.pending.length === 1, JSON.stringify(there.pending.map((p) => p.summary)));
+      await api('POST', `/api/proposals/${there.pending[0].proposalId}/resolve`, { action: 'approve', user: 'Kim' });
+    }
+    check(`${name}: the page ends at its new place with the edit (${editsFirst ? 'edits first' : 'move first'})`,
+      !fs.existsSync(path.join(wikiDir, `${from}.md`)) && pageFile(to).includes('The oven is new.') && !pageFile(to).includes('The oven is old.'), pageFile(to));
+  }
+
+  // a suggested new page at a place a pending move is bringing a page to is approved together with that move
+  await api('PUT', '/api/page', { path: 'house/porch', content: '# Porch\n\nWhat the porch has.\n\nA bench.\n', user: 'Kim' });
+  await chat('Please suggest a porch page in rooms', 'Sam', 'local', 'e2e-chat-new-porch');
+  await chat('Now move the porch page please', 'Alex', 'local', 'e2e-chat-move-porch');
+  const porchOp = (await getPage('house/porch')).ops[0];
+  const porchNew = (await getPage('rooms/porch')).pending[0];
+  check('a page waiting at the place a move is bringing a page to says where it comes from', porchOp?.newPath === 'rooms/porch' && porchNew?.movesFrom === 'house/porch',
+    JSON.stringify({ porchOp, movesFrom: porchNew?.movesFrom }));
+  const porchOk = await api('POST', `/api/proposals/${porchNew.proposalId}/resolve`, { action: 'approve', user: 'Kim' });
+  check('approving it brings the moving page along first', porchOk.status === 200 && !fs.existsSync(path.join(wikiDir, 'house/porch.md')) &&
+    pageFile('rooms/porch').includes('A bench and a swing.') && (await getPage('rooms/porch')).ops.length === 0, JSON.stringify(porchOk.data));
+
   // an approved edit is undone on top of later changes, and refused when they overlap
   await chat('Please add a style section', 'Alex', 'local', 'e2e-chat-hist-edit');
   const styleSet = (await getPage('docs/basics')).pending[0];

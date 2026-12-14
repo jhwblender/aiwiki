@@ -206,6 +206,7 @@ export async function pendingForPage(pagePath: string): Promise<PendingSet[]> {
     .all(pagePath) as any[];
   if (!rows.length) return [];
   const live = (await readPage(pagePath)) ?? '';
+  const arriving = live === '' ? await pendingMoveInto(pagePath) : null;
   const out: PendingSet[] = [];
   for (const r of rows) {
     const content = current({ id: r.proposal_id, new_content: r.new_content, base_content: r.base_content }, live);
@@ -227,6 +228,7 @@ export async function pendingForPage(pagePath: string): Promise<PendingSet[]> {
       earlierSources: earlierSourceIds(r.proposal_id).map((id) => getSource(id)!).filter(Boolean),
       alsoSources: extraSourceIds(r.change_set_id).map((id) => getSource(id)!).filter(Boolean),
       segments: segs,
+      ...(arriving ? { movesFrom: arriving.from } : {}),
     });
   }
   return out;
@@ -355,6 +357,31 @@ async function staleReason(kind: string, pagePath: string, newPath: string | nul
 
 type OpRow = { id: number; change_set_id: number; kind: 'move' | 'remove'; page_path: string; new_path: string | null; status: string };
 
+// A pending move that would bring a page to this path, when no page is there yet. Edits written
+// for the new path belong to the page that is moving there, so the tools edit it where it is now
+// and approving such an edit approves the move with it; either order then ends the same way.
+export async function pendingMoveInto(pagePath: string): Promise<{ opId: number; from: string } | null> {
+  if ((await readPage(pagePath)) !== null) return null;
+  const rows = db()
+    .prepare("SELECT id, page_path, new_path FROM page_ops WHERE kind = 'move' AND status = 'pending' ORDER BY id DESC")
+    .all() as { id: number; page_path: string; new_path: string }[];
+  for (const r of rows) {
+    const from = pagePath === r.new_path ? r.page_path : pagePath.startsWith(r.new_path + '/') ? r.page_path + pagePath.slice(r.new_path.length) : null;
+    if (from && (await readPage(from)) !== null && !(await staleReason('move', r.page_path, r.new_path))) return { opId: r.id, from };
+  }
+  return null;
+}
+
+// Approving a suggestion for a page that only arrives with a pending move approves that move first.
+// The suggestion was written for an empty place, so its text then replaces the arrived page's whole text,
+// as its card said.
+async function arriveFirst(proposalId: number, user: string): Promise<void> {
+  const into = await pendingMoveInto(loadProposal(proposalId).page_path);
+  if (!into) return;
+  await decideOp(into.opId, 'approve', user);
+  db().prepare('UPDATE proposals SET base_content = NULL WHERE id = ?').run(proposalId);
+}
+
 export async function pendingOpsForPage(pagePath: string): Promise<PendingOp[]> {
   const rows = db()
     .prepare(
@@ -474,6 +501,8 @@ export function opPages(id: number): string[] {
 }
 
 export async function decideHunk(proposalId: number, index: number, fp: string, action: 'approve' | 'reject', user: string) {
+  // The page moving here comes first; what was shown was written against no page, so the whole suggestion goes in
+  if (action === 'approve' && (await pendingMoveInto(loadProposal(proposalId).page_path))) return decideAll(proposalId, action, user);
   const p = loadProposal(proposalId);
   const live = (await readPage(p.page_path)) ?? '';
   const content = current(p, live);
@@ -494,6 +523,7 @@ export async function decideHunk(proposalId: number, index: number, fp: string, 
 }
 
 export async function decideAll(proposalId: number, action: 'approve' | 'reject', user: string) {
+  if (action === 'approve') await arriveFirst(proposalId, user);
   const p = loadProposal(proposalId);
   if (action === 'approve') {
     const content = current(p, (await readPage(p.page_path)) ?? '');

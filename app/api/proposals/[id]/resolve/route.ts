@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { decideAll, proposalPage } from '@/lib/proposals';
+import { pendingMoveInto, decideAll, proposalPage } from '@/lib/proposals';
 import { accessFor } from '@/lib/access';
 import { denied, fail, requireUser, isResponse } from '@/lib/api';
 
@@ -13,6 +13,10 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     const page = proposalPage(Number(id));
     const no = page === null ? null : denied(accessFor(user), page, 'approve');
     if (no) return no;
+    // Approving here also brings the page that is suggested to move here, so that page must be theirs to approve too
+    const into = page === null ? null : await pendingMoveInto(page);
+    const noMove = into ? denied(accessFor(user), into.from, 'approve') : null;
+    if (noMove) return noMove;
     const b = await req.json();
     if (b.action !== 'approve' && b.action !== 'reject') throw new Error('Invalid action');
     await decideAll(Number(id), b.action, user.displayName);

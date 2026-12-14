@@ -1,5 +1,5 @@
 import { listPages, normalizePath, planMove, readPage, searchPages } from '../wiki';
-import { linkExtraSource, chatPending, chatPendingOp, pendingOpsForPage, stageOp, supersedeOp, createChangeSet, createSource, pendingCounts, pendingForPage, stageContent, stagedContent, supersede } from '../proposals';
+import { linkExtraSource, pendingMoveInto, chatPending, chatPendingOp, pendingOpsForPage, stageOp, supersedeOp, createChangeSet, createSource, pendingCounts, pendingForPage, stageContent, stagedContent, supersede } from '../proposals';
 import type { PendingSet } from '../types';
 import { toBlocks } from '../diff';
 import { documentInfo, findDocumentByName, readDocumentPart, searchDocuments } from '../docsearch';
@@ -421,7 +421,32 @@ function missing(name: string, args: Record<string, any>): string | null {
 // What an organise run may use: reading, and the two structural changes
 export const ORGANISE_TOOLS = new Set(['search_pages', 'list_pages', 'read_page', 'search_documents', 'read_document', 'survey_section', 'set_summary', 'move_page']);
 
+// Tools that read or change one page's text. Used on a path a pending move is bringing a page to,
+// they work on that page where it is now; the move carries the result along, so approving the
+// edits and the move in either order ends the same way.
+const PAGE_TEXT_TOOLS = new Set(['read_page', 'replace_in_page', 'append_to_page', 'calendar_add', 'calendar_remove', 'set_summary', 'create_page']);
+
 export async function runTool(name: string, args: Record<string, any>, ctx: ToolContext): Promise<string> {
+  if (!PAGE_TEXT_TOOLS.has(name) || args.path === undefined) return runToolAt(name, args, ctx);
+  let p: string;
+  try {
+    p = normalizePath(String(args.path));
+  } catch {
+    return runToolAt(name, args, ctx);
+  }
+  const into = await pendingMoveInto(p);
+  if (!into || (await working(ctx, p)).exists || !ctx.access.visible(into.from)) return runToolAt(name, args, ctx);
+  if (name === 'create_page') {
+    return (
+      `Error: "${into.from}" is suggested to move to "${p}", so that page is what will be there. ` +
+      `Edit "${into.from}" instead with replace_in_page or append_to_page; the edits move with it. Nothing was staged.`
+    );
+  }
+  const out = await runToolAt(name, { ...args, path: into.from }, ctx);
+  return `(No page at "${p}" yet: "${into.from}" is suggested to move there, so this used "${into.from}". Keep using "${into.from}" for it until the move is approved; edits move with the page.)\n${out}`;
+}
+
+async function runToolAt(name: string, args: Record<string, any>, ctx: ToolContext): Promise<string> {
   if (!toolDefs.some((d) => d.name === name)) {
     return `Error: there is no tool called "${name}". Available tools: ${toolDefs.map((d) => d.name).join(', ')}.`;
   }
