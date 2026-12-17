@@ -98,6 +98,8 @@ const server = spawn(path.join(ROOT, 'node_modules/.bin/next'), ['dev', '-p', St
     // the checks trigger folder scans themselves
     WATCH_INTERVAL_SECONDS: '3600',
     INGEST_RETRY_SECONDS: '1',
+    // the longest a model may stay silent; the mock's slow answers take about 4 seconds
+    MODEL_TIMEOUT_SECONDS: '15',
     // the checks ask the librarian to look for due runs themselves, and nothing needs to settle first
     LIBRARIAN_CHECK_SECONDS: '3600',
     LIBRARIAN_QUIET_SECONDS: '0',
@@ -306,6 +308,14 @@ try {
   await api('PUT', '/api/settings', { baseUrl: mockUrl, model: 'mock', apiKey: '' });
   const back = await chat('Who wrote the guide?');
   check('mock says it is a test model', /scripted test model/.test(back.reply ?? ''), JSON.stringify(back));
+
+  // 11b. A model that keeps working is never cut for being slow; one that stops part way is
+  const longReply = await chat('This one thinks at length', 'Alex', 'local', 'e2e-chat-long');
+  check('a model that works longer than the silence limit still answers', !longReply.error && /scripted test model/.test(longReply.reply ?? ''), JSON.stringify(longReply));
+  const quietReply = await chat('This one goes quiet', 'Alex', 'local', 'e2e-chat-quiet');
+  check('a model that goes quiet part way is given up on and says so', /started answering, then sent nothing more for 15 seconds/.test(quietReply.error ?? ''), JSON.stringify(quietReply));
+  const cutReply = await chat('This one hangs up', 'Alex', 'local', 'e2e-chat-cut');
+  check('half an answer is not taken for a whole one', /was dropped/.test(cutReply.error ?? ''), JSON.stringify(cutReply));
 
   // 12. Sloppy tool calls from small models still work, and unknown tools get a clear error
   const sloppy = await chat('The house style has one blank line between paragraphs');

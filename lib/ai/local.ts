@@ -5,12 +5,22 @@ import type { Provider, ToolCall } from './providers';
 
 // Any OpenAI-compatible server: Ollama, LM Studio, vLLM.
 
+function duration(seconds: number): string {
+  if (seconds >= 7200) return `${Math.round(seconds / 3600)} hours`;
+  return seconds >= 120 ? `${Math.round(seconds / 60)} minutes` : `${seconds} seconds`;
+}
+
 // Turns network failures into a sentence a non-programmer can act on.
 function describeFailure(e: unknown, url: string, seconds: number): string {
-  const err = e as { name?: string; cause?: unknown; code?: string };
+  const err = e as { name?: string; cause?: unknown; code?: string; waited?: 'started' | 'total' };
+  if (err?.waited === 'total') {
+    return `The model at ${url} was still writing one answer after ${duration(seconds * TOTAL_WAITS)}, so it was stopped. It may have been repeating itself; try again, or ask for a smaller piece at a time.`;
+  }
+  if (err?.waited === 'started') {
+    return `The model at ${url} started answering, then sent nothing more for ${duration(seconds)}. The model server may be stuck; check it, then try again.`;
+  }
   if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
-    const mins = seconds >= 120 ? `${Math.round(seconds / 60)} minutes` : `${seconds} seconds`;
-    return `No answer from ${url} within ${mins}. The model may be too slow for this much text; a smaller model or a shorter document helps.`;
+    return `No answer from ${url} within ${duration(seconds)}. The model may be busy with something else, or too slow for this much text; a smaller model or a shorter document helps.`;
   }
   if (err?.code === 'ERR_INVALID_URL') return `${url} is not a valid web address.`;
   // The useful code is on the error itself, or a few causes deep
@@ -48,15 +58,20 @@ function describeStatus(status: number, body: string): string {
 
 const CONNECT_MS = 10_000;
 
-// The whole wait for one model answer. A local model on a long prompt (a big document, a chat
-// whose context grew through many tool calls) can take many minutes before a byte arrives, so
-// this is generous; a server that is really stuck gives the run back with the plain reason after
-// it. MODEL_TIMEOUT_SECONDS overrides it.
-const MODEL_WAIT_SECONDS = Math.max(120, Number(process.env.MODEL_TIMEOUT_SECONDS) || 30 * 60);
+// How long a model may send nothing at all. Answers are streamed, so a model that is thinking or
+// writing keeps sending and is never cut for being slow; only silence counts. It is generous because
+// a local model reading a long prompt (a big document, a chat whose context grew through many tool
+// calls) can take many minutes before its first word. MODEL_TIMEOUT_SECONDS overrides it, and stays
+// above CONNECT_MS so a server that cannot be reached is reported as that.
+const MODEL_WAIT_SECONDS = Math.max(15, Number(process.env.MODEL_TIMEOUT_SECONDS) || 30 * 60);
+
+// One answer still ends after this many of those waits (3 hours by default), so a model that repeats
+// itself forever cannot hold the queue.
+const TOTAL_WAITS = 6;
 
 // One request with Node's own http module. fetch is not used for model calls: it gives up after five
 // minutes without a reply, whatever timeout is asked for, and a large local model on a long prompt
-// can take longer than that before it answers at all.
+// can take longer than that before it answers at all. timeoutMs is the longest silence allowed.
 function send(url: string, method: string, headers: Record<string, string>, body: string | undefined, timeoutMs: number, signal?: AbortSignal): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
     let u: URL;
@@ -66,28 +81,36 @@ function send(url: string, method: string, headers: Record<string, string>, body
       reject(Object.assign(new Error('Invalid address'), { code: 'ERR_INVALID_URL' }));
       return;
     }
+    const chunks: Buffer[] = [];
     const mod = u.protocol === 'https:' ? https : http;
     const req = mod.request(u, { method, headers: body === undefined ? headers : { ...headers, 'Content-Length': String(Buffer.byteLength(body)) } }, (res) => {
-      const chunks: Buffer[] = [];
-      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('data', (c: Buffer) => {
+        chunks.push(c);
+        silentSince = Date.now();
+        timer.refresh();
+      });
       res.on('end', () => {
-        clearTimeout(timer);
-        clearStall();
+        clearTimers();
         cleanupAbort();
         resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') });
       });
       res.on('error', fail);
     });
-    const timer = setTimeout(() => req.destroy(Object.assign(new Error('timed out'), { name: 'TimeoutError' })), timeoutMs);
+    let silentSince = Date.now();
+    const giveUp = (waited?: 'started' | 'total') => req.destroy(Object.assign(new Error('timed out'), { name: 'TimeoutError', waited }));
+    const timer = setTimeout(() => giveUp(chunks.length ? 'started' : undefined), timeoutMs);
+    const total = setTimeout(() => giveUp('total'), timeoutMs * TOTAL_WAITS);
     // A silent call is the hardest kind to diagnose from a chat panel that only counts seconds:
     // the console says who is waiting and for how long, once a minute past the first
-    let stalled = 60_000;
     const stall = setInterval(() => {
-      if (stalled < timeoutMs) console.warn(`[model] still waiting on ${u.host}${u.pathname} (${Math.round(stalled / 1000)} s so far)`);
-      else clearInterval(stall);
-      stalled += 60_000;
+      const silent = Math.round((Date.now() - silentSince) / 1000);
+      if (silent >= 59) console.warn(`[model] still waiting on ${u.host}${u.pathname} (nothing for ${silent} s)`);
     }, 60_000);
-    const clearStall = () => clearInterval(stall);
+    const clearTimers = () => {
+      clearTimeout(timer);
+      clearTimeout(total);
+      clearInterval(stall);
+    };
     // A stopping run cuts the request as soon as it is asked to, instead of waiting out the
     // model's whole answer.
     const onAbort = () => req.destroy(Object.assign(new Error('stopped'), { name: 'AbortError' }));
@@ -103,8 +126,7 @@ function send(url: string, method: string, headers: Record<string, string>, body
     });
     req.on('error', fail);
     function fail(e: unknown) {
-      clearTimeout(timer);
-      clearStall();
+      clearTimers();
       cleanupAbort();
       reject(e);
     }
@@ -132,6 +154,7 @@ export async function localRequest(
     throw new Error(describeFailure(e, s.baseUrl, timeoutSeconds));
   }
   if (status < 200 || status >= 300) throw new Error(describeStatus(status, text));
+  if (/^\s*(data|event|id|retry)?:/.test(text)) return { choices: [{ message: joinStream(text, s.baseUrl) }] };
   try {
     return JSON.parse(text);
   } catch {
@@ -153,6 +176,52 @@ export async function unloadLocalModel(s: LocalModelSettings): Promise<boolean> 
   } catch {
     return false;
   }
+}
+
+// A streamed answer put back together as the message a whole answer would carry. Servers differ: tool
+// calls come whole or in fragments, and some give every call the same index, so a new id also starts one.
+function joinStream(text: string, baseUrl: string): any {
+  let content = '';
+  let finished = false;
+  const calls: { index: number; id?: string; function: { name: string; arguments: any } }[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.startsWith('data:')) continue;
+    const data = line.slice(5).trim();
+    if (data === '[DONE]') {
+      finished = true;
+      break;
+    }
+    let part: any;
+    try {
+      part = JSON.parse(data);
+    } catch {
+      continue;
+    }
+    if (part.error) throw new Error(`The model server returned an error: ${String(part.error.message ?? JSON.stringify(part.error)).slice(0, 300)}`);
+    const choice = part.choices?.[0];
+    if (choice?.finish_reason) finished = true;
+    content += choice?.delta?.content ?? '';
+    for (const tc of choice?.delta?.tool_calls ?? []) {
+      const index = tc.index ?? calls.length;
+      let call = calls.findLast((c) => c.index === index);
+      if (!call || (tc.id && call.id && tc.id !== call.id)) calls.push((call = { index, id: tc.id, function: { name: '', arguments: '' } }));
+      call.id ||= tc.id;
+      call.function.name ||= tc.function?.name ?? '';
+      const args = tc.function?.arguments;
+      if (typeof args === 'string') call.function.arguments += args;
+      else if (args) call.function.arguments = args;
+    }
+  }
+  // Half an answer must not pass for a whole one
+  if (!finished) throw new Error(`The connection to ${baseUrl} was dropped. The server may have crashed or run out of memory.`);
+  return { content, tool_calls: calls };
+}
+
+// One model answer, streamed so the wait can tell a slow model from a stuck one. A server that
+// ignores the request to stream answers in one piece, which is read the same.
+async function completion(s: LocalModelSettings, body: object, signal?: AbortSignal): Promise<any> {
+  const data = await localRequest(s, '/chat/completions', { ...body, stream: true }, MODEL_WAIT_SECONDS, signal);
+  return data.choices?.[0]?.message ?? {};
 }
 
 function parseToolCalls(msg: any): ToolCall[] {
@@ -190,9 +259,8 @@ export function localProvider(s: LocalModelSettings): Provider {
         }
       }
       // A large local model on a processor can take many minutes on a long document
-      const data = await localRequest(
+      const msg = await completion(
         s,
-        '/chat/completions',
         {
           model: s.model,
           messages: msgs,
@@ -200,10 +268,8 @@ export function localProvider(s: LocalModelSettings): Provider {
           // a plain question (no tools) leaves the field out; some servers reject an empty list
           ...(tools.length ? { tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
         },
-        MODEL_WAIT_SECONDS,
         signal,
       );
-      const msg = data.choices?.[0]?.message ?? {};
       return { text: msg.content ?? '', toolCalls: parseToolCalls(msg) };
     },
     describeImage(image, prompt, signal) {
@@ -214,9 +280,8 @@ export function localProvider(s: LocalModelSettings): Provider {
 
 export async function describeLocalImage(s: LocalModelSettings, image: { data: Buffer; mime: string }, prompt: string, signal?: AbortSignal): Promise<string> {
   const model = s.visionModel || s.model;
-  const data = await localRequest(
+  const msg = await completion(
     s,
-    '/chat/completions',
     {
       model,
       temperature: 0,
@@ -230,10 +295,9 @@ export async function describeLocalImage(s: LocalModelSettings, image: { data: B
         },
       ],
     },
-    MODEL_WAIT_SECONDS,
     signal,
   );
-  const text = String(data.choices?.[0]?.message?.content ?? '').trim();
+  const text = String(msg.content ?? '').trim();
   if (!text) throw new Error(`${model} returned nothing for the image. It may not be able to read images; set a vision model on the Settings page.`);
   return text;
 }

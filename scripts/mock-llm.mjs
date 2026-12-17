@@ -569,6 +569,31 @@ function respond(body) {
   };
 }
 
+// An answer as server-sent pieces, with tool arguments in fragments. "thinks at length" sends thinking
+// for longer than the checks let a model stay silent; "goes quiet" stops part way; "hangs up" ends early.
+async function stream(res, out, asked) {
+  const { message, finish_reason } = out.choices[0];
+  const part = (delta, finish = null) => res.write(`data: ${JSON.stringify({ id: 'mock', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  part({ role: 'assistant', content: '', reasoning: 'Let me see.' });
+  if (asked.includes('goes quiet')) return;
+  if (asked.includes('hangs up')) return res.end();
+  if (asked.includes('thinks at length')) {
+    for (let i = 0; i < 18; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      part({ content: '', reasoning: ' Still thinking.' });
+    }
+  }
+  for (const piece of message.content.match(/[\s\S]{1,40}/g) ?? []) part({ content: piece });
+  (message.tool_calls ?? []).forEach((tc, index) => {
+    const half = Math.ceil(tc.function.arguments.length / 2);
+    part({ tool_calls: [{ index, id: tc.id, type: 'function', function: { name: tc.function.name, arguments: tc.function.arguments.slice(0, half) } }] });
+    part({ tool_calls: [{ index, function: { arguments: tc.function.arguments.slice(half) } }] });
+  });
+  part({}, finish_reason);
+  res.end('data: [DONE]\n\n');
+}
+
 // The same scenarios in the Anthropic Messages format. Every reply carries a signed thinking
 // block, and the request is checked the way the real API checks it: earlier assistant turns
 // must come back with their blocks unchanged, and a turn's tool results share one user message.
@@ -679,7 +704,8 @@ export function startMock(port = 4555) {
       const slow =
         messages.some((m) => m.role === 'user' && typeof m.content === 'string' && /slowly/i.test(m.content)) &&
         !messages.some((m) => m.role === 'assistant') || slowScan;
-      setTimeout(() => send(200, respond(body)), slow ? 3500 : 0);
+      // Streamed like a real server, except pictures, which answer in one piece as a server that cannot stream would
+      setTimeout(() => (body.stream && !hasImage(messages) ? stream(res, respond(body), JSON.stringify(messages.findLast((m) => m.role === 'user') ?? '')) : send(200, respond(body))), slow ? 3500 : 0);
     });
   });
   return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(server)));
