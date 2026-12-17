@@ -1395,6 +1395,35 @@ try {
   for (let h; (h = changes((await getPage('house/cellar')).pending[0] ?? { segments: [] })[0]); ) {
     if ((await act(cellar.proposalId, 'hunk', { hunk: h.index, fp: h.fp, action: 'both' })).status !== 200) break;
   }
+  // the assistant can look up the past: changes, removed text, rejections, through moves and removals
+  const ask = async (text, who = 'Alex') => (await chat(text, who, 'local', `e2e-past-${Math.random()}`)).reply ?? '';
+  const atticPast = await ask('history of page house/attic');
+  check('the assistant sees who approved what on a page', /Edited, approved by Kim: "Green attic walls", suggested from chat with Sam/.test(atticPast) && /Removed: The walls are white\./.test(atticPast) && /Page created, by Kim/.test(atticPast) && /This is the past/.test(atticPast), atticPast);
+  const whitePast = await ask('search the past for walls white');
+  check('it finds text that is no longer there and what replaced it', /removed from "house\/attic"/.test(whitePast) && /Was: The walls are white\./.test(whitePast) && /Replaced by: The walls are blue\./.test(whitePast), whitePast);
+  await api('PUT', '/api/page', { path: 'house/loft', content: '# Loft\n\nWhat is in the loft.\n\nA zebra rug.\n', user: 'Kim' });
+  await api('PUT', '/api/page', { path: 'house/loft', content: '# Loft\n\nWhat is in the loft.\n\nNothing much.\n', user: 'Kim' });
+  await api('POST', '/api/page/move', { from: 'house/loft', to: 'rooms/loft', user: 'Kim' });
+  const loftPast = await ask('history of page rooms/loft');
+  check('the past follows a page through a move', /Moved from "house\/loft" to "rooms\/loft"/.test(loftPast) && /Removed: A zebra rug\./.test(loftPast) && /Edited, by Kim/.test(loftPast), loftPast);
+  await api('PUT', '/api/access', { path: 'rooms/loft', rules: { everyone: 'none', entries: [] } });
+  check('a restricted page keeps its past to itself, at its old address too', !/zebra/i.test(await ask('history of page rooms/loft')) && !/zebra/i.test(await ask('history of page house/loft')) &&
+    !/zebra/i.test(await ask('search the past for zebra')), await ask('history of page house/loft'));
+  check('those who may read it still can', /zebra rug/.test(await ask('search the past for zebra', 'Kim')));
+  await api('DELETE', '/api/page?path=rooms/loft');
+  check('that holds after the page is removed', !/zebra rug/.test(await ask('search the past for zebra')) && /removed with the page|zebra rug/.test(await ask('search the past for zebra', 'Kim')));
+  await api('PUT', '/api/page', { path: 'safe/codes', content: '# Codes\n\nWhere the codes are.\n\nThe walrus code is seven.\n', user: 'Kim' });
+  await api('PUT', '/api/page', { path: 'safe/keys', content: '# Keys\n\nWhere the keys are.\n', user: 'Kim' });
+  check('an open page shares its past', /walrus/.test(await ask('history of page safe/codes')));
+  await api('PUT', '/api/access', { path: 'safe', rules: { everyone: 'none', entries: [] } });
+  await api('DELETE', '/api/page?path=safe/codes');
+  await api('POST', '/api/page/move', { from: 'safe', to: 'strongroom', user: 'Kim' });
+  check('a page removed from a limited section stays private after the section moves', !/walrus/.test(await ask('history of page safe/codes')) && !/walrus/.test(await ask('search the past for walrus')) &&
+    /walrus/.test(await ask('search the past for walrus', 'Kim')), await ask('history of page safe/codes'));
+  const basicsRead = await ask('show me page docs/basics');
+  const basicsPast = await ask('history of page docs/basics');
+  check('it is reminded of what people rejected on a page', /Suggestions people rejected on this page/.test(basicsRead) && /by Kim/.test(basicsRead), basicsRead.slice(-600));
+  check('and can look up what was rejected', /rejected by Kim: change "/.test(basicsPast), basicsPast.slice(-900));
   check('and nothing from either text is lost', ['Old chairs.', 'Jars of plums.', 'What the cellar holds.', 'for everyone.'].every((t) => pageFile('house/cellar').includes(t)), pageFile('house/cellar'));
 
   // an approved edit is undone on top of later changes, and refused when they overlap

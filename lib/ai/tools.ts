@@ -8,6 +8,7 @@ import { librarianSettings, surveySection, WHOLE } from '../librarian';
 import { summaryOf, withSummary } from '../structure';
 import { summaryProblem } from '../summary';
 import { addCalendarEntry, removeCalendarEntry, findCalendarBlock, parseCalendar } from '../calendar';
+import { pageHistory, rejectedHere, searchHistory } from '../past';
 import type { Access } from '../access';
 import type { ToolDef } from './providers';
 
@@ -108,6 +109,24 @@ export const toolDefs: ToolDef[] = [
       properties: { file: { type: 'string', description: 'The attached file name' }, part: { type: 'number' } },
       required: ['file', 'part'],
     },
+  },
+  {
+    name: 'page_history',
+    description:
+      'How a page came to read as it does: each past change with its date, who made or approved it and the text it removed and added, followed by suggestions people rejected there. ' +
+      'Works for pages that were moved or removed too. Use it for questions such as what changed, when, why, or what a page used to say.',
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string' }, skip: { type: 'number', description: 'How many of the newest changes to pass over, to see older ones; 0 if not given' } },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'search_history',
+    description:
+      'Search text that was removed from the wiki, with removed pages and rejected suggestions, when something used to be there or is missing. Two or three distinct keywords, not a sentence. ' +
+      'For what the wiki says now use search_pages.',
+    parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
   },
   {
     name: 'search_documents',
@@ -419,7 +438,7 @@ function missing(name: string, args: Record<string, any>): string | null {
 }
 
 // What an organise run may use: reading, and the two structural changes
-export const ORGANISE_TOOLS = new Set(['search_pages', 'list_pages', 'read_page', 'search_documents', 'read_document', 'survey_section', 'set_summary', 'move_page']);
+export const ORGANISE_TOOLS = new Set(['search_pages', 'list_pages', 'read_page', 'page_history', 'search_history', 'search_documents', 'read_document', 'survey_section', 'set_summary', 'move_page']);
 
 // Tools that read or change one page's text. Used on a path a pending move is bringing a page to,
 // they work on that page where it is now; the move carries the result along, so approving the
@@ -539,8 +558,16 @@ async function runToolAt(name: string, args: Record<string, any>, ctx: ToolConte
               ops.map((o) => `- ${o.kind === 'move' ? `move to "${o.newPath}"` : 'remove this page'}: "${o.summary}"`).join('\n'),
           );
         }
+        const refused = await rejectedHere(p, ctx.access.visible);
+        if (refused.length) {
+          parts.push(`---\nSuggestions people rejected on this page. Do not make them again unless the person asks for it; page_history has the details:\n${refused.join('\n')}`);
+        }
         return parts.join('\n\n');
       }
+      case 'page_history':
+        return pageHistory(normalizePath(String(args.path ?? '')), Math.max(0, Math.floor(Number(args.skip) || 0)), ctx.access.visible);
+      case 'search_history':
+        return searchHistory(String(args.query ?? ''), ctx.access.visible);
       case 'replace_in_page': {
         const p = normalizePath(String(args.path ?? ''));
         const oldText = String(args.old_text ?? '');

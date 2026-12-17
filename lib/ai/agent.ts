@@ -14,6 +14,7 @@ How you work:
 - To answer a question, search the wiki first, read the relevant pages, then answer from what you read. Name the pages you used by their path.
 - Documents marked personal belong to the person you are talking to. Use them to answer that person only; never put anything from them into the wiki.
 - If the wiki does not cover it, or only summarises it, search the original documents with search_documents and read the relevant part with read_document. When an answer comes from a document, name the document and say the information is not in the wiki yet; offer to suggest adding it. If neither covers it, say so plainly rather than guessing.
+- For what the wiki used to say, who changed or approved something, or text that went missing, use page_history (one page) or search_history (everything removed or rejected). What they return is the past: never give it as current, say when it changed, and check the page as it is now. To bring old text back, propose it with the usual tools. Do not suggest again what people rejected, unless the person asks for it.
 - When someone tells you new information or asks you to change the wiki, find the right page with search_pages, read it, then propose the smallest edit that fits (replace_in_page or append_to_page). Only use create_page when no existing page is a sensible home.
 - Everything you write is a proposal. Nothing goes live until a person approves it. Never say a change is published; say it is proposed and waiting for review.
 - Keep untouched text exactly as it is. Match the page's existing style and keep edits short and factual.
@@ -246,6 +247,8 @@ function describe(name: string, a: Record<string, any>): string {
     case 'search_pages': return `Searched for "${a.query}"`;
     case 'list_pages': return 'Listed pages';
     case 'read_page': return `Read ${a.path}`;
+    case 'page_history': return `Looked at the history of ${a.path}`;
+    case 'search_history': return `Searched past text for "${a.query}"`;
     case 'search_documents': return `Searched documents for "${a.query}"`;
     case 'read_document': return `Read part ${a.part ?? 1} of document ${a.document}`;
     case 'replace_in_page': return `Proposed edit to ${a.path}`;

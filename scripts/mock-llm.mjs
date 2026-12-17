@@ -385,6 +385,22 @@ const SCENARIOS = [
     reply: 'I proposed the move and the change.',
   },
   {
+    // answers with exactly what the history tools returned, so the checks can read it
+    keyword: 'history of page',
+    steps: [{ name: 'page_history', args: (text) => ({ path: text.match(/history of page (\S+)/i)[1] }) }],
+    reply: (tools) => tools,
+  },
+  {
+    keyword: 'search the past for',
+    steps: [{ name: 'search_history', args: (text) => ({ query: text.match(/search the past for (.+)/i)[1] }) }],
+    reply: (tools) => tools,
+  },
+  {
+    keyword: 'show me page',
+    steps: [{ name: 'read_page', args: (text) => ({ path: text.match(/show me page (\S+)/i)[1] }) }],
+    reply: (tools) => tools,
+  },
+  {
     keyword: 'paint the attic blue',
     steps: [{ name: 'replace_in_page', args: { path: 'house/attic', old_text: 'The walls are white.', new_text: 'The walls are blue.', summary: 'Blue attic walls' } }],
     reply: 'I proposed blue walls.',

@@ -28,19 +28,20 @@ const FILE_LINE = /^([AMDRC])\d*\t(.+)$/;
 const WINDOW = 2000;
 const SHOWN = 100;
 
-type Parsed = {
+export type Logged = {
   commit: string;
   at: string;
   approver: string;
   summary: string;
-  changeSet: number;
+  changeSet: number; // 0 for a person's own edit
+  body: string;
   files: { status: 'A' | 'M' | 'D' | 'R'; from: string; to: string }[];
 };
 
 // The log as records: each commit's details, then the files it touched. Only commits that name a
-// change set are approvals; a person's own edits and undos are left out.
-function parseLog(out: string): Parsed[] {
-  const parsed: Parsed[] = [];
+// change set are approvals; a person's own edits and undos are left out unless everything is asked for.
+function parseLog(out: string, everything = false): Logged[] {
+  const parsed: Logged[] = [];
   for (const chunk of out.split(SEP)) {
     if (!chunk.trim()) continue;
     const lines = chunk.split('\n');
@@ -50,22 +51,22 @@ function parseLog(out: string): Parsed[] {
     if (meta.length < 5) continue;
     const [commit, at, approver, summary, ...body] = meta;
     const m = [...body, summary ?? ''].join('\n').match(/Change set: #(\d+)/);
-    if (!m) continue;
-    const files: Parsed['files'] = [];
+    if (!m && !everything) continue;
+    const files: Logged['files'] = [];
     for (const line of lines.slice(firstFile)) {
       const f = line.match(FILE_LINE);
       if (!f) continue;
       const parts = f[2].split('\t');
-      files.push({ status: f[1] as Parsed['files'][number]['status'], from: parts[0].replace(/\.md$/, ''), to: (parts[1] ?? parts[0]).replace(/\.md$/, '') });
+      files.push({ status: f[1] as Logged['files'][number]['status'], from: parts[0].replace(/\.md$/, ''), to: (parts[1] ?? parts[0]).replace(/\.md$/, '') });
     }
-    if (files.length) parsed.push({ commit, at, approver, summary: summary ?? '', changeSet: Number(m[1]), files });
+    if (files.length) parsed.push({ commit, at, approver, summary: summary ?? '', changeSet: Number(m?.[1] ?? 0), body: body.join('\n'), files });
   }
   return parsed;
 }
 
 // Read many blobs from git's object store in one go, so a long list of history does not spawn a
 // process per page. Asked for in order and answered in order.
-function readBlobs(refs: string[]): Promise<Map<string, string>> {
+export function readBlobs(refs: string[]): Promise<Map<string, string>> {
   return new Promise((resolve, reject) => {
     const out = new Map<string, string>();
     if (!refs.length) return resolve(out);
@@ -111,8 +112,15 @@ async function blobAt(ref: string): Promise<string | undefined> {
   }
 }
 
-function refFor(c: Parsed, f: Parsed['files'][number]): string {
+function refFor(c: Logged, f: Logged['files'][number]): string {
   return `${c.commit}${f.status === 'A' || f.status === 'M' ? ':' : '^:'}${f.from}.md`;
+}
+
+// Every change to the wiki, newest first, a person's own edits included. Pages that come and go in one
+// change are always a move, so any likeness at all counts as one.
+export async function wikiLog(): Promise<Logged[]> {
+  const out = await (await git()).raw(['log', '-M1%', '--name-status', `--format=${LOG_FORMAT}`, `--max-count=${WINDOW}`]);
+  return parseLog(out, true);
 }
 
 // The approvals themselves: pages created, removed and moved for the whole wiki, or everything
@@ -168,7 +176,7 @@ export async function pagesOfApproval(commit: string): Promise<string[]> {
 
 export async function undoApproval(commit: string, user: string): Promise<void> {
   if (!/^[0-9a-f]{6,64}$/.test(commit)) throw new Error('That approval was not found.');
-  let c: Parsed | undefined;
+  let c: Logged | undefined;
   try {
     c = parseLog(await (await git()).raw(['log', '-M', '--name-status', `--format=${LOG_FORMAT}`, '-n', '1', commit]))[0];
   } catch {
