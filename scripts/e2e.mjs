@@ -227,13 +227,13 @@ try {
   page = await getPage('guide/basics');
   const dashNow = page.pending.find((s) => s.proposalId === dash2.proposalId);
   check('older suggestion still shows only its own changes',
-    dashNow && !dashNow.conflict && changes(dashNow).length === 2 && !JSON.stringify(changes(dashNow)).includes('The review list on each'),
+    dashNow && !dashNow.waitsFor && !changes(dashNow).some((c) => c.newer) && changes(dashNow).length === 2 && !JSON.stringify(changes(dashNow)).includes('The review list on each'),
     JSON.stringify(dashNow?.segments));
   await api('POST', `/api/proposals/${dash2.proposalId}/resolve`, { action: 'approve', user: 'Sam' });
   const after = pageFile('guide/basics');
   check('approving the older suggestion keeps the newer approval', after.includes('The review list on each page decides what is published') && after.includes('sources list records'));
 
-  // 6. A human edit in the same paragraph turns a suggestion into a conflict
+  // 6. After a human edit in the same paragraph the suggestion still applies, with a choice of what to keep
   await chat('Say what the review list does');
   page = await getPage('guide/basics');
   const rota2 = page.pending[0];
@@ -241,11 +241,13 @@ try {
   await api('PUT', '/api/page', { path: 'guide/basics', content: edited, user: 'Jordan' });
   page = await getPage('guide/basics');
   const rotaNow = page.pending.find((s) => s.proposalId === rota2.proposalId);
-  check('overlapping suggestion is flagged as a conflict', rotaNow?.conflict === true, JSON.stringify(rotaNow));
+  const touched = rotaNow ? changes(rotaNow) : [];
+  check('a suggestion for text that changed since shows both and asks', touched.length === 1 && touched[0].newer === true &&
+    touched[0].removed.join().includes('any time.') && touched[0].added.join().includes('The review list on each page'), JSON.stringify(rotaNow));
   const refused = await api('POST', `/api/proposals/${rota2.proposalId}/resolve`, { action: 'approve', user: 'Sam' });
-  check('a conflicting suggestion cannot be approved', refused.status === 400 && pageFile('guide/basics') === edited);
+  check('newer text is never replaced by approving everything', refused.status === 400 && /Choose what to keep/.test(refused.data.error ?? '') && pageFile('guide/basics') === edited, JSON.stringify(refused.data));
   const rej = await api('POST', `/api/proposals/${rota2.proposalId}/resolve`, { action: 'reject', user: 'Sam' });
-  check('a conflicting suggestion can be rejected', rej.status === 200 && (await getPage('guide/basics')).pending.length === 0);
+  check('it can still be rejected', rej.status === 200 && (await getPage('guide/basics')).pending.length === 0);
 
   // 7. New page proposal, approved with Approve all
   await chat('Write up the naming policy');
@@ -414,6 +416,9 @@ try {
   check('a suggested removal waits on the page', fw.ops.length === 1 && fw.ops[0].kind === 'remove');
   const ob = (await getPage('docs/basics')).pending;
   check('the merged text is a normal suggestion on the target', ob.length === 1 && JSON.stringify(ob[0].segments).includes('the history of the guide'));
+  check('the removal says which page has to be decided first', JSON.stringify(fw.ops[0].waitsOn) === JSON.stringify(['docs/basics']), JSON.stringify(fw.ops[0].waitsOn));
+  const early = await api('POST', `/api/ops/${fw.ops[0].opId}`, { action: 'approve', user: 'Kim' });
+  check('a page is not removed while its text waits elsewhere', early.status === 400 && fs.existsSync(path.join(wikiDir, 'docs/basics/details.md')), JSON.stringify(early.data));
   await api('POST', `/api/proposals/${ob[0].proposalId}/resolve`, { action: 'approve', user: 'Kim' });
   await api('POST', `/api/ops/${fw.ops[0].opId}`, { action: 'approve', user: 'Kim' });
   check('approving the removal deletes the old page', !fs.existsSync(path.join(wikiDir, 'docs/basics/details.md')) && pageFile('docs/basics').includes('the history of the guide'));
@@ -1352,7 +1357,45 @@ try {
     JSON.stringify({ porchOp, movesFrom: porchNew?.movesFrom }));
   const porchOk = await api('POST', `/api/proposals/${porchNew.proposalId}/resolve`, { action: 'approve', user: 'Kim' });
   check('approving it brings the moving page along first', porchOk.status === 200 && !fs.existsSync(path.join(wikiDir, 'house/porch.md')) &&
-    pageFile('rooms/porch').includes('A bench and a swing.') && (await getPage('rooms/porch')).ops.length === 0, JSON.stringify(porchOk.data));
+    pageFile('rooms/porch').includes('A bench.') && (await getPage('rooms/porch')).ops.length === 0, JSON.stringify(porchOk.data));
+  const porchLeft = (await getPage('rooms/porch')).pending[0];
+  const bench = porchLeft && changes(porchLeft)[0];
+  check('where the two texts differ, both are shown to choose from', porchOk.data.left === 1 && bench?.newer === true && bench.removed[0] === 'A bench.' && bench.added[0] === 'A bench and a swing.', JSON.stringify(porchLeft));
+  await api('POST', `/api/proposals/${porchLeft.proposalId}/hunk`, { hunk: bench.index, fp: bench.fp, action: 'approve', user: 'Kim' });
+  check('choosing the suggestion uses its text', pageFile('rooms/porch').includes('A bench and a swing.') && !pageFile('rooms/porch').includes('A bench.\n') && (await getPage('rooms/porch')).pending.length === 0, pageFile('rooms/porch'));
+
+  // no suggestion is lost to another one: same paragraph goes in order, additions at one spot both fit
+  const attic = async () => (await getPage('house/attic')).pending;
+  const act = (id, what, body) => api('POST', `/api/proposals/${id}/${what}`, { user: 'Kim', ...body });
+  await api('PUT', '/api/page', { path: 'house/attic', content: '# Attic\n\nWhat is in the attic.\n\nThe walls are white.\n\nThe floor is oak.\n', user: 'Kim' });
+  await chat('Please paint the attic blue', 'Alex', 'local', 'e2e-attic-blue');
+  await chat('Please paint the attic green', 'Sam', 'local', 'e2e-attic-green');
+  const [blue, green] = await attic();
+  check('a later suggestion for the same paragraph waits for the earlier one', !blue.waitsFor && green?.waitsFor?.summary === 'Blue attic walls', JSON.stringify([blue?.waitsFor, green?.waitsFor]));
+  const tooSoon = await act(green.proposalId, 'resolve', { action: 'approve' });
+  check('approving it too soon names the one to decide first', tooSoon.status === 400 && /"Blue attic walls" was suggested earlier/.test(tooSoon.data.error ?? ''), JSON.stringify(tooSoon.data));
+  await act(blue.proposalId, 'resolve', { action: 'approve' });
+  const [greenNow] = await attic();
+  const wall = greenNow && changes(greenNow)[0];
+  check('then it shows against what was approved', !greenNow?.waitsFor && wall?.newer && wall.removed[0] === 'The walls are blue.' && wall.added[0] === 'The walls are green.', JSON.stringify(greenNow));
+  await act(greenNow.proposalId, 'hunk', { hunk: wall.index, fp: wall.fp, action: 'both' });
+  check('keeping both keeps both', pageFile('house/attic').includes('The walls are blue.\n\nThe walls are green.\n\nThe floor is oak.') && (await attic()).length === 0, pageFile('house/attic'));
+  await chat('Note that the attic has a lamp', 'Alex', 'local', 'e2e-attic-lamp');
+  await chat('Note that the attic has a trunk', 'Sam', 'local', 'e2e-attic-trunk');
+  const [lamp, trunk] = await attic();
+  check('deleting a page by hand waits for its suggestions', (await api('DELETE', '/api/page?path=house/attic')).status === 400 && fs.existsSync(path.join(wikiDir, 'house/attic.md')));
+  await act(trunk.proposalId, 'resolve', { action: 'approve' });
+  await act(lamp.proposalId, 'resolve', { action: 'approve' });
+  check('two additions at the same spot both go in, in either order', /A trunk stands/.test(pageFile('house/attic')) && /A lamp hangs/.test(pageFile('house/attic')) && (await attic()).length === 0, pageFile('house/attic'));
+  await chat('Please suggest a cellar page', 'Alex', 'local', 'e2e-cellar');
+  await api('PUT', '/api/page', { path: 'house/cellar', content: '# Cellar\n\nWhat the cellar holds.\n\nOld chairs.\n', user: 'Kim' });
+  const cellar = (await getPage('house/cellar')).pending[0];
+  const cellarHunks = cellar ? changes(cellar) : [];
+  check('a suggested page still applies when the page was made meanwhile', cellarHunks.length > 0 && cellarHunks.some((h) => h.newer) && !cellarHunks.some((h) => !h.added.length), JSON.stringify(cellar));
+  for (let h; (h = changes((await getPage('house/cellar')).pending[0] ?? { segments: [] })[0]); ) {
+    if ((await act(cellar.proposalId, 'hunk', { hunk: h.index, fp: h.fp, action: 'both' })).status !== 200) break;
+  }
+  check('and nothing from either text is lost', ['Old chairs.', 'Jars of plums.', 'What the cellar holds.', 'for everyone.'].every((t) => pageFile('house/cellar').includes(t)), pageFile('house/cellar'));
 
   // an approved edit is undone on top of later changes, and refused when they overlap
   await chat('Please add a style section', 'Alex', 'local', 'e2e-chat-hist-edit');

@@ -207,6 +207,8 @@ function migrate(d: Database.Database) {
   if (!cols.some((c) => c.name === 'base_content')) d.exec('ALTER TABLE proposals ADD COLUMN base_content TEXT');
   // A later chat message can revise an earlier suggestion: the old proposal points at its replacement
   if (!cols.some((c) => c.name === 'superseded_by')) d.exec('ALTER TABLE proposals ADD COLUMN superseded_by INTEGER');
+  // Paragraphs on the page that are newer than the suggestion and that it would replace (a JSON list)
+  if (!cols.some((c) => c.name === 'replaces')) d.exec('ALTER TABLE proposals ADD COLUMN replaces TEXT');
   const csCols = d.prepare('PRAGMA table_info(change_sets)').all() as { name: string }[];
   if (!csCols.some((c) => c.name === 'chat_id')) d.exec('ALTER TABLE change_sets ADD COLUMN chat_id TEXT');
   const jobCols = d.prepare('PRAGMA table_info(ingest_jobs)').all() as { name: string }[];

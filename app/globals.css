@@ -173,7 +173,6 @@ mark.search-mark { background: var(--search-mark); color: inherit; border-radius
 /* A suggested removal needs the reviewer to slow down: the card tells them this one deletes */
 .review.danger { border-color: var(--rem-ink); background: var(--rem-bg); box-shadow: 0 4px 14px rgba(155, 58, 58, 0.10); }
 .review.danger.conflict { background: var(--panel); }
-.conflict-preview { padding: 0 14px 4px; border-top: 1px solid var(--rule); }
 .review-head { display: flex; justify-content: space-between; gap: 12px; padding: 12px 14px; align-items: center; flex-wrap: wrap; }
 .review-title { font-weight: 600; }
 .tabs { display: flex; gap: 2px; background: var(--teal-soft); padding: 6px 6px 0; overflow-x: auto; }
@@ -183,6 +182,7 @@ mark.search-mark { background: var(--search-mark); color: inherit; border-radius
 .hunk { margin: 1.2em 0; border-left: 4px solid var(--teal); background: var(--panel); border-radius: 0 8px 8px 0; box-shadow: 0 0 0 1px var(--rule); }
 .hunk-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--rule); font-family: var(--font-ui); font-size: 13px; flex-wrap: wrap; }
 .hunk-kind { font-weight: 600; color: var(--teal); }
+.hunk-note { margin: 0; padding: 6px 10px; font-family: var(--font-ui); font-size: 13px; color: var(--ink-soft); }
 .hunk-actions { display: flex; gap: 6px; margin-left: auto; flex-shrink: 0; }
 .added, .removed { padding: 4px 16px; }
 .added { background: var(--add-bg); border-left: 3px solid var(--add-edge); margin: 8px 0 8px 0; }

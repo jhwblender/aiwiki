@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { deletePage, normalizePath, readPage, subPages, titleFor, writePage } from '@/lib/wiki';
-import { ownPageSuggestion, pendingForPage, pendingOpsForPage, sourcesForPage, suggestEdit } from '@/lib/proposals';
+import { decideBeforeDeleting, ownPageSuggestion, pendingForPage, pendingOpsForPage, sourcesForPage, suggestEdit } from '@/lib/proposals';
 import { accessFor } from '@/lib/access';
 import { denied, fail, requireUser, isResponse } from '@/lib/api';
 import type { PageData } from '@/lib/types';
@@ -28,7 +28,7 @@ export async function GET(req: NextRequest) {
       title: titleFor(content ?? draft ?? '', p),
       content: content ?? '',
       pending,
-      ops: await pendingOpsForPage(p),
+      ops: (await pendingOpsForPage(p)).map((o) => ({ ...o, waitsOn: o.waitsOn.map((w) => (access.visible(w) ? w : '')) })),
       sources: sourcesForPage(p),
       children: (await subPages(p)).filter((c) => access.visible(c.path)),
       access: { level: access.level(p), limitedBy: access.ruleFrom(p) },
@@ -69,6 +69,7 @@ export async function DELETE(req: NextRequest) {
     const p = normalizePath(req.nextUrl.searchParams.get('path') || '');
     const no = denied(accessFor(user), p, 'edit');
     if (no) return no;
+    await decideBeforeDeleting(p);
     await deletePage(p, user.displayName);
     return NextResponse.json({ ok: true });
   } catch (e) {

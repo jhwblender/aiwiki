@@ -18,7 +18,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     const noMove = into ? denied(accessFor(user), into.from, 'approve') : null;
     if (noMove) return noMove;
     const b = await req.json();
-    if (b.action !== 'approve' && b.action !== 'reject') throw new Error('Invalid action');
+    if (!['approve', 'reject', 'both'].includes(b.action)) throw new Error('Invalid action');
     await decideHunk(Number(id), Number(b.hunk), String(b.fp), b.action, user.displayName);
     return NextResponse.json({ ok: true });
   } catch (e) {

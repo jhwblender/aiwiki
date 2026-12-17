@@ -385,6 +385,31 @@ const SCENARIOS = [
     reply: 'I proposed the move and the change.',
   },
   {
+    keyword: 'paint the attic blue',
+    steps: [{ name: 'replace_in_page', args: { path: 'house/attic', old_text: 'The walls are white.', new_text: 'The walls are blue.', summary: 'Blue attic walls' } }],
+    reply: 'I proposed blue walls.',
+  },
+  {
+    keyword: 'paint the attic green',
+    steps: [{ name: 'replace_in_page', args: { path: 'house/attic', old_text: 'The walls are white.', new_text: 'The walls are green.', summary: 'Green attic walls' } }],
+    reply: 'I proposed green walls.',
+  },
+  {
+    keyword: 'the attic has a lamp',
+    steps: [{ name: 'append_to_page', args: { path: 'house/attic', text: 'A lamp hangs in the middle.', summary: 'Attic lamp' } }],
+    reply: 'I proposed the lamp.',
+  },
+  {
+    keyword: 'the attic has a trunk',
+    steps: [{ name: 'append_to_page', args: { path: 'house/attic', text: 'A trunk stands by the stairs.', summary: 'Attic trunk' } }],
+    reply: 'I proposed the trunk.',
+  },
+  {
+    keyword: 'suggest a cellar page',
+    steps: [{ name: 'create_page', args: { path: 'house/cellar', content: '# Cellar\n\nWhat the cellar holds, for everyone.\n\nJars of plums.', summary: 'New cellar page' } }],
+    reply: 'I proposed a cellar page.',
+  },
+  {
     keyword: 'suggest a porch page in rooms',
     steps: [{ name: 'create_page', args: { path: 'rooms/porch', content: '# Porch\n\nWhat the porch has.\n\nA bench and a swing.', summary: 'New porch page' } }],
     reply: 'I proposed a porch page.',

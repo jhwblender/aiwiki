@@ -59,7 +59,7 @@ export function resolveHunk(
   oldText: string,
   newText: string,
   index: number,
-  mode: 'approve' | 'reject',
+  mode: 'approve' | 'reject' | 'both',
 ): { current: string; proposed: string } {
   const cur: string[] = [];
   const prop: string[] = [];
@@ -69,8 +69,9 @@ export function resolveHunk(
       prop.push(...s.blocks);
     } else {
       const target = s.index === index;
-      cur.push(...(target && mode === 'approve' ? s.added : s.removed));
-      prop.push(...(target && mode === 'reject' ? s.removed : s.added));
+      const both = [...s.removed, ...s.added];
+      cur.push(...(!target || mode === 'reject' ? s.removed : mode === 'both' ? both : s.added));
+      prop.push(...(!target || mode === 'approve' ? s.added : mode === 'both' ? both : s.removed));
     }
   }
   return { current: fromBlocks(cur), proposed: fromBlocks(prop) };
@@ -79,7 +80,7 @@ export function resolveHunk(
 // ---------- keeping suggestions current ----------
 // A suggestion is written against the page as it was then (its base). When the page changes
 // underneath it, replay the suggestion's own changes onto the live page so approving it never
-// undoes someone else's edit. Returns null when both touched the same paragraphs.
+// undoes someone else's edit.
 
 type Span = { start: number; end: number; added: string[] }; // replaces base[start, end)
 
@@ -106,29 +107,82 @@ function spans(base: string[], next: string[]): Span[] {
   return out;
 }
 
-function clash(a: Span, b: Span): boolean {
-  if (a.start === b.start) return true;
-  return a.start < b.end && b.start < a.end;
+type Owned = Span & { ours: boolean };
+
+// What a merge leaves where both sides changed the same paragraphs. The suggestion's text stands there
+// against the page's, so a reviewer sees both; text the suggestion never knew about is kept, not removed.
+function meet(base: string[], onPage: string[], suggested: string[]): { blocks: string[]; replaced: string[] } {
+  const blocks: string[] = [];
+  const replaced: string[] = [];
+  for (const s of segments(fromBlocks(onPage), fromBlocks(suggested))) {
+    if (s.type === 'same') blocks.push(...s.blocks);
+    else if (s.added.length) {
+      blocks.push(...s.added);
+      replaced.push(...s.removed);
+    } else blocks.push(...s.removed.filter((b) => !base.includes(b)));
+  }
+  return { blocks, replaced };
 }
 
-export function rebase(baseText: string, proposedText: string, liveText: string): string | null {
+// Replays a suggestion's own changes onto the live page. Where both changed the same paragraphs, met is
+// true and replaced lists the page's paragraphs the suggestion would replace without having seen them.
+export function merge(baseText: string, proposedText: string, liveText: string): { content: string; met: boolean; replaced: string[] } {
   const base = toBlocks(baseText);
-  const ours = spans(base, toBlocks(proposedText));
-  const theirs = spans(base, toBlocks(liveText));
-  const merged: Span[] = [...theirs];
-  for (const o of ours) {
-    const hit = theirs.find((t) => clash(o, t));
-    if (!hit) merged.push(o);
-    else if (hit.start !== o.start || hit.end !== o.end || hit.added.join('\u0000') !== o.added.join('\u0000')) return null;
-    // identical change on both sides: already in the live page
+  const items: Owned[] = [
+    ...spans(base, toBlocks(liveText)).map((s) => ({ ...s, ours: false })),
+    ...spans(base, toBlocks(proposedText)).map((s) => ({ ...s, ours: true })),
+  ].sort((a, b) => a.start - b.start || a.end - b.end); // text added before a paragraph comes before a change to it; the page's goes first
+  const groups: { start: number; end: number; items: Owned[] }[] = [];
+  for (const s of items) {
+    const g = groups[groups.length - 1];
+    // Two texts added at the same spot sit side by side, except when both wrote the whole page
+    if (g && (s.start < g.end || !base.length)) {
+      g.items.push(s);
+      g.end = Math.max(g.end, s.end);
+    } else groups.push({ start: s.start, end: s.end, items: [s] });
   }
-  merged.sort((a, b) => a.start - b.start);
+  const side = (g: (typeof groups)[number], ours: boolean) => {
+    const out: string[] = [];
+    let at = g.start;
+    for (const s of g.items.filter((x) => x.ours === ours)) {
+      out.push(...base.slice(at, s.start), ...s.added);
+      at = s.end;
+    }
+    return [...out, ...base.slice(at, g.end)];
+  };
   const out: string[] = [];
+  const replaced: string[] = [];
+  let met = false;
   let pos = 0;
-  for (const s of merged) {
-    out.push(...base.slice(pos, s.start), ...s.added);
-    pos = s.end;
+  let before: Span | null = null; // what the page added at a spot, so the same addition is not made twice
+  for (const g of groups) {
+    out.push(...base.slice(pos, g.start));
+    pos = g.end;
+    const both = g.items.some((s) => s.ours) && g.items.some((s) => !s.ours);
+    if (!both) {
+      const only = g.items[0];
+      const twice = only.ours && before && only.start === only.end && before.start === before.end && before.start === only.start ? before.added : [];
+      out.push(...side(g, only.ours).filter((b) => !twice.includes(b)));
+      if (!only.ours) before = only;
+      continue;
+    }
+    const onPage = side(g, false);
+    const suggested = side(g, true);
+    if (onPage.join('\u0000') === suggested.join('\u0000')) {
+      out.push(...onPage); // the identical change is already on the page
+      continue;
+    }
+    met = true;
+    const m = meet(base.slice(g.start, g.end), onPage, suggested);
+    out.push(...m.blocks);
+    replaced.push(...m.replaced);
   }
   out.push(...base.slice(pos));
-  return fromBlocks(out);
+  return { content: fromBlocks(out), met, replaced };
+}
+
+// The same replay for undoing an approval, which only goes ahead when nothing newer is in the way
+export function rebase(baseText: string, proposedText: string, liveText: string): string | null {
+  const m = merge(baseText, proposedText, liveText);
+  return m.met ? null : m.content;
 }

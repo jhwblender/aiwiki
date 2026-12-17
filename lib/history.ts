@@ -3,7 +3,7 @@ import simpleGit, { type SimpleGit } from 'simple-git';
 import { WIKI_DIR } from './db';
 import { ensureInit, listPages, readPage, writePage, deletePage, titleFor } from './wiki';
 import { rebase } from './diff';
-import { movePageWithRecords } from './proposals';
+import { decideBeforeDeleting, movePageWithRecords } from './proposals';
 import type { HistoryAction, HistoryEntry } from './types';
 
 // The journal of approvals. Every suggestion a person approved was published as a change in the
@@ -209,6 +209,7 @@ export async function undoApproval(commit: string, user: string): Promise<void> 
       if (live === null) throw new Error(`"${title}" is gone already, so there is nothing to undo.`);
       if (live !== (await blobAt(`${commit}:${f.from}.md`)))
         throw new Error(`"${title}" changed since it was approved, so it stays. Remove it by hand if you want.`);
+      await decideBeforeDeleting(f.from);
       planned.push(() => deletePage(f.from, user, `Undo an approved creation: remove "${title}".`));
     } else if (f.status === 'M') {
       const live = await readPage(f.from);

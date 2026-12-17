@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import type { PageData, PendingOp, PendingSet, Segment } from '@/lib/types';
@@ -53,7 +53,7 @@ function tabLabel(p: PendingSet, all: PendingSet[]): string {
 }
 
 // A suggestion to move or remove the whole page
-function OpCard({ op, busy, canDecide, decide }: { op: PendingOp; busy: boolean; canDecide: boolean; decide: (action: 'approve' | 'reject') => void }) {
+function OpCard({ op, path, busy, canDecide, decide }: { op: PendingOp; path: string; busy: boolean; canDecide: boolean; decide: (action: 'approve' | 'reject') => void }) {
   const removal = op.kind !== 'move';
   return (
     <div className={'review op-card' + (removal ? ' danger' : '') + (op.stale ? ' conflict' : '')}>
@@ -71,9 +71,21 @@ function OpCard({ op, busy, canDecide, decide }: { op: PendingOp; busy: boolean;
             <SourceChip source={op.source} />
           </div>
           {op.stale && <div className="muted small-text">{op.stale} It can no longer be applied.</div>}
+          {!op.stale && op.waitsOn.length > 0 && (
+            <div className="small-text">
+              <strong>Decide these first,</strong> so none of this page&apos;s text is lost:{' '}
+              {op.waitsOn.map((p, i) => (
+                <Fragment key={p || i}>
+                  {i > 0 && ', '}
+                  {p === path ? 'the suggestions on this page' : p ? <Link href={`/wiki/${p}`}>{p}</Link> : 'a page you cannot see'}
+                </Fragment>
+              ))}
+              .
+            </div>
+          )}
         </div>
         {canDecide && <div className="actions">
-          {!op.stale && (
+          {!op.stale && !op.waitsOn.length && (
             <button
               className="btn approve"
               disabled={busy}
@@ -104,7 +116,7 @@ function Hunk({
   set: PendingSet;
   busy: boolean;
   showActions: boolean;
-  decide: (action: 'approve' | 'reject') => void;
+  decide: (action: 'approve' | 'reject' | 'both') => void;
 }) {
   const kind = seg.removed.length && seg.added.length ? 'Edit' : seg.added.length ? 'Addition' : 'Removal';
   const text = pairMarks(seg);
@@ -116,14 +128,20 @@ function Hunk({
         {showActions && (
           <span className="hunk-actions">
             <button className="btn approve small" disabled={busy} onClick={() => decide('approve')}>
-              Approve
+              {seg.newer ? 'Use suggestion' : 'Approve'}
             </button>
+            {seg.newer && (
+              <button className="btn small" disabled={busy} onClick={() => decide('both')}>
+                Keep both
+              </button>
+            )}
             <button className="btn reject small" disabled={busy} onClick={() => decide('reject')}>
-              Reject
+              {seg.newer ? 'Keep the page' : 'Reject'}
             </button>
           </span>
         )}
       </header>
+      {seg.newer && <p className="hunk-note">The crossed-out text came to this page after this was suggested. Choose what to keep.</p>}
       {seg.removed.length > 0 && (
         <div className={'removed' + (text.marked ? ' has-marks' : '')} aria-label="Text to be removed">
           <Md rehypePlugins={text.marked ? delMarks : undefined}>{text.removed}</Md>
@@ -359,14 +377,18 @@ export default function PageView({
   const showEdit = (data.exists && canEdit) || (suggestOnly && (data.exists || data.mySuggestion !== null));
   const set = data.pending[setIdx];
   const changeCount = set ? set.segments.filter((s) => s.type === 'change').length : 0;
+  // Changes that would replace text newer than the suggestion; each needs its own choice
+  const newerCount = set ? set.segments.filter((s) => s.type === 'change' && s.newer).length : 0;
+  const readyCount = changeCount - newerCount;
+  const firstIdx = set?.waitsFor ? data.pending.findIndex((p) => p.proposalId === set.waitsFor!.proposalId) : -1;
   const pendingNew = !data.exists && data.pending.length > 0;
   // Approve all covers a suggested move of this page too: the edits go in first and move with it
   // (when several moves are suggested, the latest; the others stay to decide on the page's new place)
-  const movingTo = [...data.ops].reverse().find((o) => o.kind === 'move' && !o.stale) ?? null;
+  const movingTo = newerCount ? null : [...data.ops].reverse().find((o) => o.kind === 'move' && !o.stale) ?? null;
   const resolveAll = (action: 'approve' | 'reject') =>
     guarded(async () => {
-      await post(`/api/proposals/${set!.proposalId}/resolve`, { action, user });
-      if (action !== 'approve' || !movingTo) return;
+      const r = await post(`/api/proposals/${set!.proposalId}/resolve`, { action, user });
+      if (action !== 'approve' || r.left || !movingTo) return;
       const d = await post(`/api/ops/${movingTo.opId}`, { action, user });
       if (d.path) router.push(`/wiki/${d.path}`);
     });
@@ -573,6 +595,7 @@ export default function PageView({
               canDecide={canApprove}
               key={op.opId}
               op={op}
+              path={data.path}
               busy={busy}
               decide={(action) =>
                 guarded(async () => {
@@ -584,7 +607,7 @@ export default function PageView({
           ))}
 
           {data.pending.length > 0 && set && (
-            <div className={'review' + (set.conflict ? ' conflict' : '')}>
+            <div className="review">
               {data.pending.length > 1 && (
                 <div className="tabs" role="tablist">
                   {data.pending.map((p, i) => (
@@ -598,41 +621,41 @@ export default function PageView({
                 <div>
                   <div className="review-title">{set.summary}</div>
                   <div className="muted small-text">
-                    {set.conflict
-                      ? 'The page was edited in the same place after this was suggested, so it can no longer be applied. Reject it and ask the assistant again if it is still needed.'
-                      : set.movesFrom
-                      ? `The page at ${set.movesFrom} is suggested to move here. Approving brings it here with this text.`
+                    {set.movesFrom
+                      ? `The page at ${set.movesFrom} is suggested to move here. Approving brings it here first, then adds this text; where the two differ, you choose what to keep.`
                       : set.isNew
                       ? 'Suggested new page. It is not published until approved.'
                       : `${changeCount} suggested change${changeCount > 1 ? 's' : ''}. Nothing here is published until approved.`}
-                    {!set.conflict && movingTo && ` ${changeCount > 1 ? 'Approve all' : 'Approve'} also moves the page to ${movingTo.newPath}.`}
+                    {newerCount > 0 && ` ${newerCount === changeCount ? (changeCount > 1 ? 'They touch' : 'It touches') : `${newerCount} of them ${newerCount > 1 ? 'touch' : 'touches'}`} text that came to the page later, so choose below what to keep.`}
+                    {!set.waitsFor && movingTo && ` ${changeCount > 1 ? 'Approve all' : 'Approve'} also moves the page to ${movingTo.newPath}.`}
                   </div>
+                  {set.waitsFor && (
+                    <div className="small-text">
+                      <strong>Decide &ldquo;{set.waitsFor.summary}&rdquo; first.</strong> It was suggested earlier for the same part of this page. This one stays here until then.
+                    </div>
+                  )}
                 </div>
                 {canApprove && <div className="actions">
-                  {!set.conflict && (
+                  {set.waitsFor && firstIdx >= 0 && (
+                    <button className="btn primary" onClick={() => setSetIdx(firstIdx)}>
+                      Go to the first one
+                    </button>
+                  )}
+                  {!set.waitsFor && readyCount > 0 && (
                     <button className="btn approve" disabled={busy} onClick={() => resolveAll('approve')}>
-                      {changeCount > 1 ? 'Approve all' : 'Approve'}
+                      {newerCount ? `Approve the other ${readyCount > 1 ? readyCount : 'change'}` : changeCount > 1 ? 'Approve all' : 'Approve'}
                     </button>
                   )}
                   <button className="btn reject" disabled={busy} onClick={() => resolveAll('reject')}>
-                    {changeCount > 1 && !set.conflict ? 'Reject all' : 'Reject'}
+                    {changeCount > 1 ? 'Reject all' : 'Reject'}
                   </button>
                 </div>}
               </div>
-              {set.conflict && (
-                <div className="doc conflict-preview">
-                  {set.segments.map((s) =>
-                    s.type === 'change' ? (
-                      <Hunk key={s.index} seg={s} set={set} busy={busy} showActions={false} decide={() => {}} />
-                    ) : null,
-                  )}
-                </div>
-              )}
             </div>
           )}
 
           <article className="doc">
-            {set && !set.conflict ? (
+            {set ? (
               set.segments.map((s, i) =>
                 s.type === 'same' ? (
                   <Md key={i}>{s.blocks.join('\n\n')}</Md>
@@ -642,7 +665,7 @@ export default function PageView({
                     seg={s}
                     set={set}
                     busy={busy}
-                    showActions={canApprove && changeCount > 1}
+                    showActions={canApprove && !set.waitsFor && (changeCount > 1 || !!s.newer)}
                     decide={(action) => guarded(() => post(`/api/proposals/${set.proposalId}/hunk`, { hunk: s.index, fp: s.fp, action, user }))}
                   />
                 ),

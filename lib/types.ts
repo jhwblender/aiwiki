@@ -1,6 +1,7 @@
 export type Segment =
   | { type: 'same'; blocks: string[] }
-  | { type: 'change'; index: number; fp: string; removed: string[]; added: string[] };
+  // newer: the text it would replace came to the page after it was suggested, so a person chooses what stays
+  | { type: 'change'; index: number; fp: string; removed: string[]; added: string[]; newer?: boolean };
 
 export type SourceInfo = {
   id: number;
@@ -23,9 +24,8 @@ export type PendingSet = {
   createdBy: string;
   createdAt: string;
   isNew: boolean;
-  // The page changed in the same places after this was suggested; it can only be rejected.
-  // Its segments then show the suggestion against the text it was written for.
-  conflict: boolean;
+  // An earlier suggestion for the same part of the page, which has to be decided before this one
+  waitsFor: { proposalId: number; summary: string } | null;
   source: SourceInfo | null;
   // Messages this suggestion revised, oldest first (a chat refining its own suggestion)
   earlierSources: SourceInfo[];
@@ -48,6 +48,9 @@ export type PendingOp = {
   source: SourceInfo | null;
   // Why it can no longer be applied, if the wiki changed since it was suggested
   stale: string | null;
+  // A removal: pages whose waiting suggestions have to be decided first, so none of their text is lost.
+  // An empty path stands for a page the viewer may not see.
+  waitsOn: string[];
 };
 
 export type PageSourceRef = {

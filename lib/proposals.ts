@@ -2,8 +2,8 @@ import { db } from './db';
 import { moveRules } from './access';
 import { changed } from './pulse';
 import { deletePage, listPages, movePage, planMove, readPage, rewriteLinks, writePage, titleFor } from './wiki';
-import { fromBlocks, hunkCount, normalize, rebase, resolveHunk, segments, toBlocks } from './diff';
-import type { PageSourceRef, PendingOp, PendingSet, RejectedItem, SourceInfo } from './types';
+import { hunkCount, fromBlocks, merge, normalize, resolveHunk, segments, toBlocks } from './diff';
+import type { PageSourceRef, PendingOp, PendingSet, RejectedItem, Segment, SourceInfo } from './types';
 
 const now = () => new Date().toISOString();
 
@@ -83,7 +83,7 @@ function extraSourceIds(changeSetId: number): number[] {
 }
 
 // The newest pending suggestion for a page made earlier in the same chat by the same person,
-// brought up to date with the live page. null if there is none or it no longer fits the page.
+// brought up to date with the live page. null if there is none.
 export async function chatPending(
   chatId: string,
   user: string,
@@ -92,15 +92,14 @@ export async function chatPending(
 ): Promise<{ proposalId: number; content: string; isNew: boolean } | null> {
   const row = db()
     .prepare(
-      `SELECT p.id, p.new_content, p.base_content, p.is_new FROM proposals p
+      `SELECT p.id, p.new_content, p.base_content, p.replaces, p.is_new FROM proposals p
        JOIN change_sets cs ON cs.id = p.change_set_id JOIN sources s ON s.id = cs.source_id
        WHERE p.page_path = ? AND p.status = 'pending' AND cs.chat_id = ? AND s.user = ? AND cs.id IS NOT ?
        ORDER BY p.id DESC LIMIT 1`,
     )
-    .get(pagePath, chatId, user, excludeChangeSetId) as { id: number; new_content: string; base_content: string | null; is_new: number } | undefined;
+    .get(pagePath, chatId, user, excludeChangeSetId) as (Suggested & { is_new: number }) | undefined;
   if (!row) return null;
-  const content = current(row, (await readPage(pagePath)) ?? '');
-  return content === null ? null : { proposalId: row.id, content, isNew: !!row.is_new };
+  return { proposalId: row.id, content: current(row, await readPage(pagePath)), isNew: !!row.is_new };
 }
 
 // Retire a suggestion that a later message in the same chat replaced.
@@ -110,6 +109,8 @@ export function supersede(oldProposalId: number, newChangeSetId: number, pagePat
   const next = d.prepare('SELECT id FROM proposals WHERE change_set_id = ? AND page_path = ?').get(newChangeSetId, pagePath) as
     | { id: number }
     | undefined;
+  // Text newer than the first version stays marked as newer on the revised one
+  if (next) d.prepare('UPDATE proposals SET replaces = (SELECT replaces FROM proposals WHERE id = ?) WHERE id = ? AND replaces IS NULL').run(oldProposalId, next.id);
   d.prepare("UPDATE proposals SET status = 'superseded', superseded_by = ? WHERE id = ? AND status = 'pending'").run(next?.id ?? null, oldProposalId);
   d.prepare('INSERT INTO decisions (proposal_id, action, scope, user, at) VALUES (?, ?, ?, ?, ?)').run(oldProposalId, 'supersede', 'all', user, now());
 }
@@ -158,17 +159,31 @@ export async function stageContent(changeSetId: number, pagePath: string, newCon
   return true;
 }
 
-// Bring a suggestion up to date with the live page. Saves the rebased text so later
-// fingerprints match what the reviewer saw. Returns null content on a conflict.
-function current(p: { id: number; new_content: string; base_content: string | null }, live: string): string | null {
-  if (p.base_content === null || normalize(p.base_content) === normalize(live)) return p.new_content;
-  const next = rebase(p.base_content, p.new_content, live);
-  if (next !== null) {
-    db().prepare('UPDATE proposals SET new_content = ?, base_content = ? WHERE id = ?').run(next, normalize(live), p.id);
-    p.new_content = next;
-    p.base_content = normalize(live);
-  }
-  return next;
+type Suggested = { id: number; new_content: string; base_content: string | null; replaces: string | null };
+
+// Bring a suggestion up to date with the live page (null: there is no page). Saves the result so later
+// fingerprints match what the reviewer saw. It always fits: where the page changed in the same place
+// since, the suggestion's text stands against the newer text, and that text is remembered so a
+// reviewer is asked what to keep.
+function current(p: Suggested, live: string | null): string {
+  if (p.base_content === null || live === null || normalize(p.base_content) === normalize(live)) return p.new_content;
+  const next = merge(p.base_content, p.new_content, live);
+  if (next.replaced.length) p.replaces = JSON.stringify([...new Set([...newerText(p), ...next.replaced])]);
+  p.new_content = next.content;
+  p.base_content = normalize(live);
+  db().prepare('UPDATE proposals SET new_content = ?, base_content = ?, replaces = ? WHERE id = ?').run(p.new_content, p.base_content, p.replaces, p.id);
+  return p.new_content;
+}
+
+function newerText(p: Suggested): string[] {
+  return p.replaces ? JSON.parse(p.replaces) : [];
+}
+
+// The suggestion against the live page, with the changes that would replace newer text marked
+function changesOf(p: Suggested, live: string | null): Segment[] {
+  const segs = segments(live ?? '', current(p, live)); // also brings the list of newer text up to date
+  const newer = new Set(newerText(p));
+  return segs.map((s) => (s.type === 'change' && s.added.length && s.removed.some((b) => newer.has(b)) ? { ...s, newer: true } : s));
 }
 
 // ---------- suggestions typed on the page ----------
@@ -198,32 +213,36 @@ export async function suggestEdit(pagePath: string, content: string, user: strin
 export async function pendingForPage(pagePath: string): Promise<PendingSet[]> {
   const rows = db()
     .prepare(
-      `SELECT p.id AS proposal_id, p.new_content, p.base_content, p.is_new, cs.id AS change_set_id, cs.summary, cs.created_by,
+      `SELECT p.id AS proposal_id, p.new_content, p.base_content, p.replaces, p.is_new, cs.id AS change_set_id, cs.summary, cs.created_by,
               cs.created_at, cs.source_id
        FROM proposals p JOIN change_sets cs ON cs.id = p.change_set_id
        WHERE p.page_path = ? AND p.status = 'pending' ORDER BY p.id`,
     )
     .all(pagePath) as any[];
   if (!rows.length) return [];
-  const live = (await readPage(pagePath)) ?? '';
-  const arriving = live === '' ? await pendingMoveInto(pagePath) : null;
+  const live = await readPage(pagePath);
+  const arriving = live === null ? await pendingMoveInto(pagePath) : null;
   const out: PendingSet[] = [];
+  const earlier: { proposalId: number; summary: string; content: string }[] = [];
   for (const r of rows) {
-    const content = current({ id: r.proposal_id, new_content: r.new_content, base_content: r.base_content }, live);
-    const conflict = content === null;
-    const segs = conflict ? segments(r.base_content, r.new_content) : segments(live, content);
+    const p: Suggested = { id: r.proposal_id, new_content: r.new_content, base_content: r.base_content, replaces: r.replaces };
+    const segs = changesOf(p, live);
     if (hunkCount(segs) === 0) {
       db().prepare("UPDATE proposals SET status = 'resolved' WHERE id = ?").run(r.proposal_id);
       continue;
     }
+    // Two suggestions for the same part of the page are decided oldest first, so the second one is
+    // judged against what became of the first
+    const first = earlier.find((e) => merge(live ?? '', p.new_content, e.content).met);
+    earlier.push({ proposalId: r.proposal_id, summary: r.summary, content: p.new_content });
     out.push({
       proposalId: r.proposal_id,
       changeSetId: r.change_set_id,
       summary: r.summary,
       createdBy: r.created_by,
       createdAt: r.created_at,
-      isNew: !!r.is_new && live === '',
-      conflict,
+      isNew: live === null,
+      waitsFor: first ? { proposalId: first.proposalId, summary: first.summary } : null,
       source: getSource(r.source_id),
       earlierSources: earlierSourceIds(r.proposal_id).map((id) => getSource(id)!).filter(Boolean),
       alsoSources: extraSourceIds(r.change_set_id).map((id) => getSource(id)!).filter(Boolean),
@@ -303,16 +322,13 @@ export async function movePageWithRecords(from: string, to: string, user: string
     d.prepare("UPDATE page_ops SET page_path = ? WHERE page_path = ? AND status = 'pending'").run(newPath, oldPath);
   }
   moveRules(from, to);
-  const rows = d.prepare("SELECT id, new_content, base_content FROM proposals WHERE status = 'pending'").all() as {
-    id: number;
-    new_content: string;
-    base_content: string | null;
-  }[];
+  const rows = d.prepare("SELECT id, new_content, base_content, replaces FROM proposals WHERE status = 'pending'").all() as Suggested[];
   for (const r of rows) {
     const next = rewriteLinks(r.new_content, from, to);
     const base = r.base_content === null ? null : rewriteLinks(r.base_content, from, to);
     if (next !== r.new_content || base !== r.base_content) {
-      d.prepare('UPDATE proposals SET new_content = ?, base_content = ? WHERE id = ?').run(next, base, r.id);
+      const replaces = r.replaces && JSON.stringify(newerText(r).map((b) => rewriteLinks(b, from, to)));
+      d.prepare('UPDATE proposals SET new_content = ?, base_content = ?, replaces = ? WHERE id = ?').run(next, base, replaces, r.id);
     }
   }
   return moves;
@@ -373,13 +389,48 @@ export async function pendingMoveInto(pagePath: string): Promise<{ opId: number;
 }
 
 // Approving a suggestion for a page that only arrives with a pending move approves that move first.
-// The suggestion was written for an empty place, so its text then replaces the arrived page's whole text,
-// as its card said.
-async function arriveFirst(proposalId: number, user: string): Promise<void> {
+// Where the two texts then differ, the reviewer chooses what to keep. Returns whether a page arrived.
+async function arriveFirst(proposalId: number, user: string): Promise<boolean> {
   const into = await pendingMoveInto(loadProposal(proposalId).page_path);
-  if (!into) return;
-  await decideOp(into.opId, 'approve', user);
-  db().prepare('UPDATE proposals SET base_content = NULL WHERE id = ?').run(proposalId);
+  if (into) await decideOp(into.opId, 'approve', user);
+  return !!into;
+}
+
+// Pages with suggestions that have to be decided before a page is removed: edits waiting on the page
+// itself, and text the same suggestion adds elsewhere, which is usually where the page's content is
+// going. When some of that text shares wording with the page, only those pages count.
+async function removalWaitsOn(r: OpRow): Promise<string[]> {
+  const text = await readPage(r.page_path);
+  if (r.kind !== 'remove' || text === null) return [];
+  const own = (await pendingForPage(r.page_path)).length ? [r.page_path] : [];
+  // Later messages in a chat may have revised what the suggestion staged
+  const rows = db()
+    .prepare(
+      `WITH RECURSIVE staged(id) AS (
+         SELECT id FROM proposals WHERE change_set_id = ?
+         UNION SELECT p.superseded_by FROM proposals p JOIN staged ON p.id = staged.id WHERE p.superseded_by IS NOT NULL)
+       SELECT DISTINCT page_path FROM proposals WHERE id IN staged AND status = 'pending' AND page_path <> ? ORDER BY page_path`,
+    )
+    .all(r.change_set_id, r.page_path) as { page_path: string }[];
+  const runs = wordRuns(text);
+  const elsewhere: { path: string; shares: boolean }[] = [];
+  for (const { page_path } of rows) {
+    const added = (await pendingForPage(page_path)).flatMap((s) => s.segments.flatMap((g) => (g.type === 'change' ? g.added : [])));
+    if (added.length) elsewhere.push({ path: page_path, shares: [...wordRuns(added.join('\n\n'))].some((w) => runs.has(w)) });
+  }
+  const shared = elsewhere.filter((e) => e.shares);
+  return [...own, ...(shared.length ? shared : elsewhere).map((e) => e.path)];
+}
+
+function wordRuns(text: string): Set<string> {
+  const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return new Set(words.slice(0, -3).map((_, i) => words.slice(i, i + 4).join(' ')));
+}
+
+// Deleting a page by hand would leave the suggestions waiting on it with nowhere to show
+export async function decideBeforeDeleting(pagePath: string): Promise<void> {
+  const n = (await readPage(pagePath)) === null ? 0 : (await pendingForPage(pagePath)).length;
+  if (n) throw new Error(`${n === 1 ? 'A suggestion is' : `${n} suggestions are`} still waiting on this page. Approve or reject ${n === 1 ? 'it' : 'them'} first, so nothing in ${n === 1 ? 'it' : 'them'} is lost.`);
 }
 
 export async function pendingOpsForPage(pagePath: string): Promise<PendingOp[]> {
@@ -401,6 +452,7 @@ export async function pendingOpsForPage(pagePath: string): Promise<PendingOp[]> 
       createdAt: r.cs_created,
       source: getSource(r.source_id),
       stale: await staleReason(r.kind, r.page_path, r.new_path),
+      waitsOn: await removalWaitsOn(r),
     });
   }
   return out;
@@ -421,6 +473,8 @@ export async function decideOp(opId: number, action: 'approve' | 'reject', user:
   if (action === 'approve') {
     const stale = await staleReason(r.kind, r.page_path, r.new_path);
     if (stale) throw new Error(`${stale} Reject this suggestion instead.`);
+    if ((await removalWaitsOn(r)).length)
+      throw new Error('Some text from this page, or for it, is still waiting in other suggestions. Approve or reject those first; the card on this page lists them.');
   }
   // Record the decision before acting, so a failure part way cannot leave a done change without a record
   d.prepare('INSERT INTO op_decisions (op_id, action, user, at) VALUES (?, ?, ?, ?)').run(opId, action, user, now());
@@ -431,8 +485,6 @@ export async function decideOp(opId: number, action: 'approve' | 'reject', user:
       path = r.new_path;
     } else {
       await deletePage(r.page_path, user, opMessage(r, user));
-      // Suggestions to edit a page that is gone can no longer apply
-      d.prepare("UPDATE proposals SET status = 'resolved' WHERE page_path = ? AND status = 'pending'").run(r.page_path);
       path = null;
     }
     if (path) d.prepare('INSERT INTO page_sources (page_path, source_id, approved_by, approved_at) VALUES (?, ?, ?, ?)').run(path, cs.source_id, user, now());
@@ -450,10 +502,9 @@ type ProposalRow = {
   page_path: string;
   new_content: string;
   base_content: string | null;
+  replaces: string | null;
   status: string;
 };
-
-const STALE = 'The page changed in the same place after this was suggested. Reject it and ask the assistant again.';
 
 function loadProposal(id: number): ProposalRow {
   const r = db().prepare('SELECT * FROM proposals WHERE id = ?').get(id) as ProposalRow | undefined;
@@ -500,40 +551,69 @@ export function opPages(id: number): string[] {
   return r ? [r.page_path, ...(r.new_path ? [r.new_path] : [])] : [];
 }
 
-export async function decideHunk(proposalId: number, index: number, fp: string, action: 'approve' | 'reject', user: string) {
+// Suggestions for the same part of a page are approved oldest first
+async function inOrder(p: ProposalRow): Promise<void> {
+  const first = (await pendingForPage(p.page_path)).find((s) => s.proposalId === p.id)?.waitsFor;
+  if (first) throw new Error(`"${first.summary}" was suggested earlier for the same part of this page. Approve or reject it first, then this one.`);
+}
+
+// both: keep the page's newer text and put the suggestion's after it
+export type HunkAction = 'approve' | 'reject' | 'both';
+
+export async function decideHunk(proposalId: number, index: number, fp: string, action: HunkAction, user: string) {
+  const publish = action !== 'reject';
+  if (publish) await inOrder(loadProposal(proposalId));
   // The page moving here comes first; what was shown was written against no page, so the whole suggestion goes in
-  if (action === 'approve' && (await pendingMoveInto(loadProposal(proposalId).page_path))) return decideAll(proposalId, action, user);
+  if (publish && (await pendingMoveInto(loadProposal(proposalId).page_path))) return decideAll(proposalId, 'approve', user);
   const p = loadProposal(proposalId);
-  const live = (await readPage(p.page_path)) ?? '';
-  const content = current(p, live);
-  if (content === null) throw new Error(STALE);
+  const page = await readPage(p.page_path);
+  const live = page ?? '';
+  const content = current(p, page);
   const seg = segments(live, content).find((s) => s.type === 'change' && s.index === index);
   if (!seg || seg.type !== 'change' || seg.fp !== fp) throw new Error('This page changed since you loaded it. Reload and try again.');
   const r = resolveHunk(live, content, index, action);
-  if (action === 'approve') {
+  if (publish) {
     await writePage(p.page_path, r.current, user, commitMessage(p, user));
     recordSource(p, user);
   }
-  const base = action === 'approve' ? r.current : live;
+  const base = publish ? r.current : live;
   db().prepare('UPDATE proposals SET new_content = ?, base_content = ? WHERE id = ?').run(r.proposed, normalize(base), p.id);
-  log(p.id, action, 'hunk', user);
-  const left = hunkCount(segments(action === 'approve' ? r.current : live, r.proposed));
-  if (left === 0) db().prepare("UPDATE proposals SET status = 'resolved' WHERE id = ?").run(p.id);
+  log(p.id, publish ? 'approve' : 'reject', 'hunk', user);
+  if (hunkCount(segments(base, r.proposed)) === 0) db().prepare("UPDATE proposals SET status = 'resolved' WHERE id = ?").run(p.id);
   changed();
 }
 
-export async function decideAll(proposalId: number, action: 'approve' | 'reject', user: string) {
-  if (action === 'approve') await arriveFirst(proposalId, user);
-  const p = loadProposal(proposalId);
+// Approving all never replaces text that is newer than the suggestion: those changes stay waiting, each
+// with a choice of what to keep. Returns how many are left.
+export async function decideAll(proposalId: number, action: 'approve' | 'reject', user: string): Promise<{ left: number }> {
+  let left = 0;
   if (action === 'approve') {
-    const content = current(p, (await readPage(p.page_path)) ?? '');
-    if (content === null) throw new Error(STALE);
-    await writePage(p.page_path, fromBlocks(toBlocks(content)), user, commitMessage(p, user));
-    recordSource(p, user);
+    await inOrder(loadProposal(proposalId));
+    const arrived = await arriveFirst(proposalId, user);
+    if (arrived) await inOrder(loadProposal(proposalId));
+    const p = loadProposal(proposalId);
+    const live = await readPage(p.page_path);
+    const segs = changesOf(p, live);
+    left = segs.filter((s) => s.type === 'change' && s.newer).length;
+    const next = fromBlocks(segs.flatMap((s) => (s.type === 'same' ? s.blocks : s.newer ? s.removed : s.added)));
+    if (live === null || normalize(live) !== next) {
+      await writePage(p.page_path, next, user, commitMessage(p, user));
+      recordSource(p, user);
+      if (left) {
+        db().prepare('UPDATE proposals SET base_content = ? WHERE id = ?').run(next, p.id);
+        log(p.id, 'approve', 'hunk', user);
+      }
+    } else if (left && !arrived) {
+      throw new Error('The page has newer text in the same place. Choose what to keep for each change.');
+    }
   }
-  db().prepare("UPDATE proposals SET status = 'resolved' WHERE id = ?").run(p.id);
-  log(p.id, action, 'all', user);
+  const { id } = loadProposal(proposalId);
+  if (!left) {
+    db().prepare("UPDATE proposals SET status = 'resolved' WHERE id = ?").run(id);
+    log(id, action, 'all', user);
+  }
   changed();
+  return { left };
 }
 
 // ---------- rejected suggestions and taking a rejection back ----------
@@ -608,7 +688,7 @@ export async function rejectedItems(page?: string): Promise<RejectedItem[]> {
 }
 
 // Put a rejected suggestion back where it was: on the page, waiting for review. The suggestion
-// itself is untouched, so a stale one simply shows as out of date on the page again.
+// itself is untouched; where the page changed since, the reviewer is asked what to keep.
 export async function unReject(kind: 'op' | 'proposal', id: number, user: string): Promise<void> {
   if (kind === 'op') {
     const r = db().prepare('SELECT status FROM page_ops WHERE id = ?').get(id) as { status: string } | undefined;

@@ -346,7 +346,7 @@ function describePending(sets: PendingSet[]): string {
   return sets
     .map((s, i) => {
       const who = s.source ? `${s.source.kind} from ${s.source.user}` : 'unknown source';
-      const lines = [`${i + 1}. "${s.summary}" (${who}${s.conflict ? '; out of date, will likely be rejected' : ''})`];
+      const lines = [`${i + 1}. "${s.summary}" (${who}${s.waitsFor ? `; decided after "${s.waitsFor.summary}"` : ''})`];
       for (const seg of s.segments) {
         if (seg.type !== 'change') continue;
         if (seg.removed.length) lines.push(`   Would remove: ${clip(seg.removed.join(' / '))}`);
