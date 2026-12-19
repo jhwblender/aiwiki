@@ -1509,6 +1509,25 @@ try {
   const progress = mcpAsk.msgs.filter((m) => m.method === 'notifications/progress').map((m) => m.params.message);
   check('ask_wiki answers and reports progress', /Jars of plums/.test(mcpAsk.result?.content?.[0]?.text ?? '') && progress.includes('Reading Cellar'), JSON.stringify(mcpAsk.msgs).slice(0, 1500));
   check('MCP needs a token too', (await mcp('aiwiki_nope', { jsonrpc: '2.0', id: 6, method: 'tools/list' })).status === 401);
+  // a token given Can suggest changes proposes through the usual review, by voice or by MCP
+  const editor = (await api('POST', '/api/tokens?user=Kim', { user: 'Vera', label: 'Kitchen speaker', suggest: true })).data.token;
+  check('a token without the option is offered no way to suggest', !names.includes('append_to_page'));
+  const editTools = (await mcp(editor, { jsonrpc: '2.0', id: 7, method: 'tools/list' })).result?.tools?.map((t) => t.name) ?? [];
+  check('with it, MCP lists suggest_change', editTools.includes('suggest_change') && !editTools.some((n) => ['append_to_page', 'replace_in_page', 'remove_page'].includes(n)), editTools.join(','));
+  const spokenEdit = await (await bearer(editor, 'POST', '/api/ask', { question: 'Please note the cellar lamp', chatId: 'kitchen-edit' })).json();
+  const lampSet = (await getPage('house/cellar')).pending.find((s) => s.summary === 'Note the cellar lamp');
+  check('a spoken request becomes a suggestion waiting for review', spokenEdit.suggested?.[0]?.path === 'house/cellar' && !!lampSet && !pageFile('house/cellar').includes('A lamp hangs'), JSON.stringify(spokenEdit));
+  check('recorded as coming through that token, from that person', lampSet?.source?.filename === 'Kitchen speaker' && /Vera/.test(JSON.stringify(lampSet?.source)) && /note the cellar lamp/i.test(lampSet?.source?.note ?? ''), JSON.stringify(lampSet?.source));
+  const mcpEdit = await mcp(editor, { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'suggest_change', arguments: { request: 'Please note the fuse box: it is by the door', page: 'house/cellar' }, _meta: { progressToken: 'p2' } } });
+  const fuseSet = (await getPage('house/cellar')).pending.find((s) => s.summary === 'Note the fuse box');
+  const fuseText = mcpEdit.result?.content?.[0]?.text ?? '';
+  check('an MCP request is checked and placed by the wiki\'s assistant', /Suggested the fuse box note/.test(fuseText) && /Waiting for review on: house\/cellar/.test(fuseText) &&
+    mcpEdit.msgs.some((m) => m.params?.message === 'Suggesting a change to Cellar') && !!fuseSet && fuseSet.source?.filename === 'Kitchen speaker' && !pageFile('house/cellar').includes('fuse box'), JSON.stringify(mcpEdit.msgs).slice(0, 1200));
+  const mcpHiddenEdit = await mcp(editor, { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'suggest_change', arguments: { request: 'Please sneak a note into the keys page' } } });
+  check('but not where the account cannot read', /Nothing was suggested/.test(mcpHiddenEdit.result?.content?.[0]?.text ?? '') && !JSON.stringify(mcpHiddenEdit.msgs).includes('Where the keys are') &&
+    !(await api('GET', '/api/page?path=strongroom/keys')).data.pending?.length, JSON.stringify(mcpHiddenEdit.msgs).slice(0, 600));
+  check('and the token still cannot publish', (await bearer(editor, 'PUT', '/api/page', { path: 'house/cellar', content: '# Cellar\n\nGone.\n' })).status === 403);
+  for (const s of [lampSet, fuseSet]) if (s) await api('POST', `/api/proposals/${s.proposalId}/resolve`, { action: 'reject', user: 'Kim' });
   const tokenId = listed.data.find((t) => t.label === 'Voice assistant').id;
   check('a token can be revoked', (await api('DELETE', `/api/tokens?id=${tokenId}`)).status === 200 && (await bearer(voice, 'GET', '/api/page?path=house/cellar')).status === 401);
   check('and nothing ever logs a token', ![voice, kimToken, alexToken].some((t) => serverLog.includes(t)));

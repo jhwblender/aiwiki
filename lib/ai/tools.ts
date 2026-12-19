@@ -234,6 +234,7 @@ export type ToolContext = {
   limit?: number; // most pages this run may suggest changes to
   readOnly?: boolean; // a program asking: only the reading tools work
   noPersonal?: boolean; // personal documents are out of reach, as for a token not given them
+  via?: string; // the program a suggestion came through, such as "Voice assistant", shown as its source
   fileParts?: Map<string, string[]>; // long attached files, by name, read a part at a time
   // files attached to this message, with their document version and where they came from
   files: { filename: string; hash: string; storedPath: string; version: number; folderLabel?: string | null; relPath?: string | null }[];
@@ -278,7 +279,7 @@ async function ensureChangeSet(ctx: ToolContext, summary: string): Promise<numbe
       ]
     : ctx.files.length
       ? fileSources()
-      : [createSource({ kind: 'chat', user: ctx.user, filename: 'Chat', note })];
+      : [createSource({ kind: 'chat', user: ctx.user, filename: ctx.via ?? 'Chat', note })];
   ctx.changeSetId = createChangeSet(sourceIds[0], summary, `ai:${ctx.providerId}`, ctx.chatId);
   for (const id of sourceIds.slice(1)) linkExtraSource(ctx.changeSetId, id);
   return ctx.changeSetId;

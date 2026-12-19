@@ -18,7 +18,7 @@ export async function POST(req: NextRequest) {
     const user = requireUser(req, 'admin');
     if (isResponse(user)) return user;
     const b = await req.json();
-    return NextResponse.json(createToken({ user: String(b.user ?? ''), label: String(b.label ?? ''), personal: b.personal === true, by: user.name }));
+    return NextResponse.json(createToken({ user: String(b.user ?? ''), label: String(b.label ?? ''), personal: b.personal === true, suggest: b.suggest === true, by: user.name }));
   } catch (e) {
     return fail(e);
   }

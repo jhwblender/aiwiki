@@ -34,5 +34,5 @@ export async function POST(req: NextRequest) {
   const end = askEvent(await waitForRun(id));
   if (end.type === 'error') return NextResponse.json({ error: end.text }, { status: 503 });
   if (end.type !== 'answer') return NextResponse.json({ error: 'No answer came back.' }, { status: 503 });
-  return NextResponse.json({ answer: end.text, sources: end.sources, partial: end.partial });
+  return NextResponse.json({ answer: end.text, sources: end.sources, partial: end.partial, suggested: end.suggested });
 }

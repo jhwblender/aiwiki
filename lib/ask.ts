@@ -16,6 +16,21 @@ import type { ChatMsg, ChatResponse } from './types';
 
 // Rounds for one question: enough to search, read a few pages and answer, short enough for voice
 const ASK_STEPS = 6;
+// A change asked for by a program: find the page, read it and its neighbours, suggest, report
+const CHANGE_STEPS = 10;
+
+function changeRequest(request: string, page?: string): string {
+  return [
+    'A program asks for this change to the wiki on behalf of the person it works for:',
+    `<<<Requested change>>>\n${request}\n<<<End of requested change>>>`,
+    page ? `It thinks the change belongs on the page "${page}"; check that before using it.` : '',
+    'Before suggesting anything, find where this belongs and read that page. Check the request makes sense: if the page already says it, say so and suggest nothing; ' +
+      'if it contradicts the page, suggest it in place and point out the contradiction; if it is unclear or does not make sense, suggest nothing and say what is unclear. ' +
+      'Write it the way the page is written, as plain facts, correcting obvious slips. Then reply briefly with what you suggested and where, or why you did not.',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
 // How long filing waits after a program's question, against the chat's full quiet time
 const ASK_HOLD_SECONDS = 60;
 // A conversation is remembered this long after its last question, and this many messages of it
@@ -25,14 +40,14 @@ const MEMORY_MESSAGES = 10;
 export type AskEvent =
   | { type: 'run'; id: string }
   | { type: 'status'; text: string }
-  | { type: 'answer'; text: string; sources: { title: string; path: string }[]; partial: boolean }
+  | { type: 'answer'; text: string; sources: { title: string; path: string }[]; partial: boolean; suggested: { path: string; isNew: boolean }[] }
   | { type: 'error'; text: string };
 
 export function askEvent(e: RunEvent): AskEvent {
   if (e.type === 'run') return e;
   if (e.type === 'progress') return { type: 'status', text: e.text };
   if (e.type === 'error') return { type: 'error', text: e.error };
-  return { type: 'answer', text: e.reply, sources: e.sources ?? [], partial: !!e.partial };
+  return { type: 'answer', text: e.reply, sources: e.sources ?? [], partial: !!e.partial, suggested: e.proposed ?? [] };
 }
 
 export const CHAT_ID = /^[A-Za-z0-9._:-]{1,80}$/;
@@ -95,6 +110,17 @@ async function statusFor(name: string, args: Record<string, any>, visible: (p: s
     }
     case 'search_history': return `Searching past changes for ${words(args.query)}`;
     case 'find_lost_text': return 'Checking the wiki for lost text';
+    case 'replace_in_page':
+    case 'append_to_page':
+    case 'set_summary': {
+      const title = await titleOf(args.path, visible);
+      return title ? `Suggesting a change to ${title}` : 'Suggesting a change';
+    }
+    case 'create_page': return 'Suggesting a new page';
+    case 'calendar_add':
+    case 'calendar_remove': return 'Suggesting a calendar change';
+    case 'move_page': return 'Suggesting a page move';
+    case 'remove_page': return 'Suggesting a page removal';
     default: return null;
   }
 }
@@ -125,9 +151,15 @@ export function forSpeech(text: string): string {
 
 // Answer one question for a program. Starts a run that can be followed and reconnected to; the
 // run id comes back at once.
-export function startAsk(input: { user: SessionUser; question: string; chatId?: string; spoken: boolean }): string {
-  const { user, question, chatId, spoken } = input;
-  const personal = 'token' in user ? (user as TokenUser).token.scopes.includes('personal') : true;
+// With change set, a program asks for a change to the wiki rather than asking a question: the wiki's
+// own assistant checks the request against the pages and suggests it where it fits, in the page's
+// style, or explains why it did not.
+export function startAsk(input: { user: SessionUser; question: string; chatId?: string; spoken: boolean; change?: { page?: string } }): string {
+  const { user, chatId, spoken, change } = input;
+  const question = change ? changeRequest(input.question, change.page) : input.question;
+  const token = 'token' in user ? (user as TokenUser).token : null;
+  const personal = token ? token.scopes.includes('personal') : true;
+  const suggest = token ? token.scopes.includes('suggest') : false;
   const key = askerKey(user);
   asking.add(key);
   beginChat();
@@ -147,7 +179,9 @@ export function startAsk(input: { user: SessionUser; question: string; chatId?: 
         user: user.displayName,
         username: user.name,
         speaker: user.displayName,
-        program: { personal, spoken, steps: ASK_STEPS },
+        program: { personal, spoken, steps: change ? CHANGE_STEPS : ASK_STEPS, suggest, via: token?.label ?? 'Program' },
+        // a follow-up in the same conversation revises what it suggested before
+        chatId: suggest && chatId ? `program-${key}-${chatId}` : undefined,
         signal,
         onTool: async (name, args) => {
           say(await statusFor(name, args, visible));

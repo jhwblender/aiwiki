@@ -9,7 +9,7 @@ The wiki offers both, and they share one sign-in token:
 - **MCP** at `/api/mcp` for any client that speaks MCP (Claude Code, MCP-capable assistants). The client discovers the tools on its own.
 - **HTTP** at `/api/ask` for a plain program that just wants to ask a question and hear progress, with no MCP library needed.
 
-Both are read-only. Nothing a client does through them changes the wiki.
+Nothing a client does through them changes the wiki by itself. A token can be allowed to suggest changes; those wait on the page until a person approves them.
 
 ## Address
 
@@ -33,6 +33,7 @@ Authorization: Bearer aiwiki_...
 
 - An admin makes a token on Settings, under Program access: give it a name (for example "Voice assistant"), pick the account it acts as, then copy it. It is shown once only; it can be revoked there at any time, and the list shows when each was last used.
 - A token reaches exactly what its account can read, and only reads, whatever the account's role.
+- With **Can suggest changes** ticked, it can also ask for changes. They are checked and placed by the wiki's own assistant and wait on the page for a person to approve, like any suggestion, recorded as coming through that token.
 - Personal documents stay out of reach, unless the owner of those documents makes a token for their own account and ticks "Can read my personal documents".
 - For the voice assistant, use a dedicated viewer account.
 
@@ -78,7 +79,7 @@ Streamed answer: one JSON object per line (`application/x-ndjson`):
 ```
 
 - `status` lines are short, plain and safe to speak. The first, "Looking into it", comes at once; the rest name what is searched or read (by page title), never page content. Speak them, or speak only the first and then a gentle "still looking" every 20 seconds or so; that is the client's choice.
-- `answer` ends the stream. Sources (the pages read, or the ones the answer names) come separately so the client can say "from the Time off page" or show them on a screen. `partial: true` means the assistant ran out of steps; the text says what it did not get to.
+- `answer` ends the stream. Sources (the pages read, or the ones the answer names) come separately so the client can say "from the Time off page" or show them on a screen. `partial: true` means the assistant ran out of steps; the text says what it did not get to. `suggested` lists pages with a suggestion waiting for review (`[{"path":"house/heating","isNew":false}]`); it is empty unless the token can suggest changes and the person asked for one.
 - `error` (`{"type":"error","text":"..."}`) ends the stream instead of an answer. The text is plain and can be spoken.
 - **Reconnecting:** if the connection drops, `GET /api/ask/runs/<id>` replays the events so far and continues. The question keeps running on the wiki meanwhile, and a finished answer stays available for a week.
 - Set the client's timeout to at least 10 minutes.
@@ -111,6 +112,13 @@ Tools:
 | `list_pages` | none | Every page the account can read: title and path |
 | `search_documents` | `query` | Matching parts of original files the wiki has filed (not yet written up as pages) |
 | `read_document` | `document` (number or file name from `search_documents`), `part?` | That part of the original |
+| `suggest_change` (only for a token with Can suggest changes) | `request` (the change in plain words, with every fact), `page?` (where you think it goes), `chatId?` | What the wiki's assistant suggested and where (`Waiting for review on: ...`), or why it suggested nothing. Sends progress notifications like `ask_wiki` |
+
+`suggest_change` never writes your text as is: the wiki's own assistant, usually a bigger model, finds where it belongs, checks it against the page (already there, contradicting it, unclear), writes it in the page's style and suggests it. Give it facts, not finished markdown: "The furnace filter was changed on 2026-12-19; the next change is due in March". The same chatId on a follow-up ("actually it was the 18th") revises that suggestion instead of adding a second one.
+
+By voice through `/api/ask`, the same happens when the person asks for a change ("add to the heating page that the filter was changed today"), if the token can suggest changes.
+
+The tool list depends on the token, so a client that lists tools when it connects sees `suggest_change` once the token allows it, with nothing to change in the client.
 
 ## Plain reading, without MCP
 
@@ -138,4 +146,4 @@ curl https://<nas>.<tailnet>.ts.net/api/search?q=vacation -H "Authorization: Bea
 - A question uses at most 6 rounds of the wiki's model; when that runs out the answer says so and `partial` is true.
 - Twenty wrong tokens from one address hold that address for 15 minutes.
 - A question pauses background filing while it runs, like the wiki's chat, and filing picks up again a minute after the answer.
-- Read-only. Suggesting edits may come later, only through the wiki's usual review, and only for a token given that permission.
+- Nothing is ever published by a token. Suggestions wait for a person's approval on the page.

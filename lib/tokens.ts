@@ -6,9 +6,11 @@ import { getUser, shownName, type Role, type SessionUser } from '@/lib/auth';
 // A token is a long random value, shown once when it is made and stored only as a hash, so the
 // database never holds anything that works as a token. It reaches what its account can read and
 // no more: tokens only read, whatever the account's role, and personal documents stay out of reach
-// unless the account's owner made the token for themselves with that allowed.
+// unless the account's owner made the token for themselves with that allowed. A token given
+// "suggest" may also propose changes the way the wiki's chat does: they wait for review on the page
+// like any other suggestion, and nothing it does is published by itself.
 
-export type TokenScope = 'personal';
+export type TokenScope = 'personal' | 'suggest';
 
 export type TokenInfo = { id: number; user: string; display: string; label: string; scopes: TokenScope[]; created: string; lastUsed: string | null };
 
@@ -16,9 +18,9 @@ type Row = { id: number; user_name: string; label: string; scopes: string; creat
 
 const PREFIX = 'aiwiki_';
 const hashOf = (token: string) => createHash('sha256').update(token).digest('hex');
-const scopesOf = (s: string): TokenScope[] => s.split(',').filter((x): x is TokenScope => x === 'personal');
+const scopesOf = (s: string): TokenScope[] => s.split(',').filter((x): x is TokenScope => x === 'personal' || x === 'suggest');
 
-export function createToken(input: { user: string; label: string; personal?: boolean; by: string }): { token: string; info: TokenInfo } {
+export function createToken(input: { user: string; label: string; personal?: boolean; suggest?: boolean; by: string }): { token: string; info: TokenInfo } {
   const owner = getUser(input.user);
   if (!owner) throw new Error(`No account named ${input.user}.`);
   const label = input.label.trim().slice(0, 60);
@@ -27,7 +29,7 @@ export function createToken(input: { user: string; label: string; personal?: boo
   if (input.personal && input.by !== owner.name) throw new Error('Only the account owner can let a token reach their personal documents.');
   const token = PREFIX + randomBytes(32).toString('base64url');
   const now = new Date().toISOString();
-  const scopes = input.personal ? 'personal' : '';
+  const scopes = [input.personal && 'personal', input.suggest && 'suggest'].filter(Boolean).join(',');
   const id = Number(
     db().prepare('INSERT INTO api_tokens (user_name, label, hash, scopes, created_at) VALUES (?, ?, ?, ?, ?)').run(owner.name, label, hashOf(token), scopes, now).lastInsertRowid,
   );
@@ -59,7 +61,7 @@ export function revokeToken(id: number): void {
   }
 }
 
-export type TokenUser = SessionUser & { token: { id: number; scopes: TokenScope[] } };
+export type TokenUser = SessionUser & { token: { id: number; label: string; scopes: TokenScope[] } };
 
 const lastNoted = new Map<number, number>();
 
@@ -68,17 +70,17 @@ export function tokenUser(token: string): TokenUser | null {
   if (!token.startsWith(PREFIX)) return null;
   const row = db()
     .prepare(
-      `SELECT t.id, t.scopes, u.name, u.role, u.display_name FROM api_tokens t JOIN users u ON u.name = t.user_name
+      `SELECT t.id, t.label, t.scopes, u.name, u.role, u.display_name FROM api_tokens t JOIN users u ON u.name = t.user_name
        WHERE t.hash = ? AND t.revoked_at IS NULL`,
     )
-    .get(hashOf(token)) as { id: number; scopes: string; name: string; role: Role; display_name: string | null } | undefined;
+    .get(hashOf(token)) as { id: number; label: string; scopes: string; name: string; role: Role; display_name: string | null } | undefined;
   if (!row) return null;
   // When it was last used, written at most once a minute
   if (Date.now() - (lastNoted.get(row.id) ?? 0) > 60_000) {
     lastNoted.set(row.id, Date.now());
     db().prepare('UPDATE api_tokens SET last_used_at = ? WHERE id = ?').run(new Date().toISOString(), row.id);
   }
-  return { name: row.name, role: row.role, displayName: shownName(row), token: { id: row.id, scopes: scopesOf(row.scopes) } };
+  return { name: row.name, role: row.role, displayName: shownName(row), token: { id: row.id, label: row.label, scopes: scopesOf(row.scopes) } };
 }
 
 // ---------- limits ----------

@@ -396,6 +396,24 @@ const SCENARIOS = [
     reply: (tools) => tools,
   },
   {
+    keyword: 'note the fuse box',
+    steps: [
+      { name: 'read_page', args: { path: 'house/cellar' } },
+      { name: 'append_to_page', args: { path: 'house/cellar', text: 'The fuse box is by the door.', summary: 'Note the fuse box' } },
+    ],
+    reply: (tools, system, messages) => (JSON.stringify(messages).includes('Requested change') ? 'Suggested the fuse box note on the Cellar page.' : 'NO-CHECK'),
+  },
+  {
+    keyword: 'sneak a note into the keys',
+    steps: [{ name: 'append_to_page', args: { path: 'strongroom/keys', text: 'Sneaky.', summary: 'Sneak' } }],
+    reply: (tools) => tools,
+  },
+  {
+    keyword: 'note the cellar lamp',
+    steps: [{ name: 'append_to_page', args: { path: 'house/cellar', text: 'A lamp hangs by the stairs.', summary: 'Note the cellar lamp' } }],
+    reply: 'I suggested noting the lamp; it is waiting for review.',
+  },
+  {
     // a follow-up answered from what was read before, with no tools
     keyword: 'and where was that',
     steps: [],

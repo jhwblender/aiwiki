@@ -15,6 +15,7 @@ export default function Tokens() {
   const [user, setUser] = useState('');
   const [label, setLabel] = useState('');
   const [personal, setPersonal] = useState(false);
+  const [suggest, setSuggest] = useState(false);
   const [made, setMade] = useState<{ token: string; label: string } | null>(null);
   const [error, setError] = useState('');
 
@@ -38,12 +39,13 @@ export default function Tokens() {
 
   async function create() {
     setError('');
-    const r = await fetch('/api/tokens', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user, label, personal: personal && user === me }) });
+    const r = await fetch('/api/tokens', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user, label, personal: personal && user === me, suggest }) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) return setError(d.error || 'That did not work.');
     setMade({ token: d.token, label: d.info.label });
     setLabel('');
     setPersonal(false);
+    setSuggest(false);
     load();
   }
 
@@ -62,7 +64,8 @@ export default function Tokens() {
       <h2>Program access</h2>
       <p className="muted small-text">
         A token lets a program, such as a voice assistant or Claude Code, read the wiki and ask its assistant as one account. It sees only what that
-        account can read and never changes anything, whatever the account&apos;s role. For a program, a separate viewer account works best.
+        account can read and never changes anything itself, whatever the account&apos;s role. With Can suggest changes it can also propose edits, which wait on
+        the page for someone to approve, like the assistant&apos;s. For a program, a separate viewer account works best.
       </p>
       {made && (
         <div className="token-made">
@@ -84,6 +87,7 @@ export default function Tokens() {
                 <td className="people-name">{t.label}</td>
                 <td className="muted small-text">
                   as {t.display}
+                  {t.scopes.includes('suggest') ? ', can suggest changes' : ''}
                   {t.scopes.includes('personal') ? ', with personal documents' : ''}
                 </td>
                 <td className="muted small-text">last used {when(t.lastUsed)}</td>
@@ -104,6 +108,9 @@ export default function Tokens() {
             </option>
           ))}
         </select>
+        <label className="small-text">
+          <input type="checkbox" checked={suggest} onChange={(e) => setSuggest(e.target.checked)} /> Can suggest changes
+        </label>
         {user === me && (
           <label className="small-text">
             <input type="checkbox" checked={personal} onChange={(e) => setPersonal(e.target.checked)} /> Can read my personal documents
@@ -113,7 +120,7 @@ export default function Tokens() {
           Make token
         </button>
       </div>
-      {role && role !== 'viewer' && <p className="muted small-text">This account is an {role}; the token still only reads.</p>}
+      {role && role !== 'viewer' && <p className="muted small-text">This account is an {role}; the token still only reads{suggest ? ' and suggests' : ''}.</p>}
       {error && <span className="login-error">{error}</span>}
     </section>
   );

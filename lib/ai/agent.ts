@@ -101,7 +101,7 @@ export async function runAgent(opts: {
   librarian?: { section: string; limit: number; organise?: boolean };
   // A program asking through a token: only reading tools, personal documents only when allowed,
   // and optionally an answer meant to be read aloud
-  program?: { personal: boolean; spoken: boolean; steps: number };
+  program?: { personal: boolean; spoken: boolean; steps: number; suggest?: boolean; via?: string };
   // Called as each tool starts, with what it was asked, so a program can say what is happening
   onTool?: (name: string, args: Record<string, any>) => void | Promise<void>;
 }): Promise<ChatResponse> {
@@ -120,20 +120,21 @@ export async function runAgent(opts: {
     files: [],
     librarian: opts.librarian ? { section: opts.librarian.section, organise: opts.librarian.organise } : undefined,
     limit: opts.librarian?.limit,
-    readOnly: !!opts.program,
+    readOnly: !!opts.program && !opts.program.suggest,
     noPersonal: opts.program ? !opts.program.personal : undefined,
+    via: opts.program?.via,
   };
 
   const base = opts.librarian
     ? `${SYSTEM}\n\n${opts.librarian.organise ? ORGANISE : TIDY}`
     : opts.program
-      ? `${SYSTEM}\n\n${READ_ONLY}${opts.program.spoken ? `\n\n${SPOKEN}` : ''}`
+      ? `${SYSTEM}\n\n${opts.program.suggest ? PROGRAM_SUGGESTS : READ_ONLY}${opts.program.spoken ? `\n\n${SPOKEN}` : ''}`
       : SYSTEM;
   // Organising only arranges pages and writes summaries, so the model is only offered those tools
   const tools = opts.librarian?.organise
     ? toolDefs.filter((t) => ORGANISE_TOOLS.has(t.name))
     : opts.program
-      ? toolDefs.filter((t) => READ_TOOLS.has(t.name))
+      ? toolDefs.filter((t) => (opts.program!.suggest ? !PROGRAM_NEVER.has(t.name) : READ_TOOLS.has(t.name)))
       : toolDefs;
   const about = [
     opts.speaker && `You are talking with "${opts.speaker.replace(/"/g, "'")}"; this is the name of the person signed in to the wiki.`,
@@ -274,6 +275,14 @@ export async function runAgent(opts: {
 const READ_ONLY =
   'This conversation comes from a program asking on behalf of a person, and it can only read the wiki: you cannot suggest changes here. ' +
   'If the person wants something changed or added, say they can ask for it in the wiki itself.';
+
+const PROGRAM_SUGGESTS =
+  'This conversation comes from a program asking on behalf of a person, often by voice, so words may be misheard. ' +
+  'You can propose changes the usual way when the person clearly asks for one; check the page first and keep the edit small. ' +
+  'If what they said is unclear, ask rather than guess. After proposing, say in a few words that the change is waiting for review on the page.';
+
+// Never offered to a program: files are not attached through it, and surveys are the librarian's
+const PROGRAM_NEVER = new Set(['read_file_part', 'survey_section']);
 
 const SPOKEN =
   'Your answer will be read aloud by a voice assistant. Answer in one to three short, plain sentences, the way a person would say it. ' +
