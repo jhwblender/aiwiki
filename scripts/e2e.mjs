@@ -7,6 +7,7 @@
 import { spawn, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1459,6 +1460,18 @@ try {
   check('an admin\'s token still only reads', (await bearer(kimToken, 'PUT', '/api/page', { path: 'house/cellar', content: '# Cellar\n\nGone.\n' })).status === 403 &&
     (await bearer(kimToken, 'GET', '/api/settings')).status === 403 && (await bearer(kimToken, 'GET', '/api/tokens')).status === 403 && !pageFile('house/cellar').includes('Gone.'));
   check('a wrong token is refused', (await bearer('aiwiki_not-a-real-token', 'GET', '/api/page?path=house/cellar')).status === 401);
+  // through Tailscale Serve, wrong tokens are counted per device, and a made-up Cloudflare header changes nothing
+  // fetch always sends the address's own Host, so these go out by hand
+  const hostGet = (headers) =>
+    new Promise((resolve, reject) => {
+      const r = http.get(BASE + '/api/page?path=house/cellar', { headers: { Host: 'woodshed.example.ts.net', ...headers } }, (res) => (res.resume(), resolve(res.statusCode)));
+      r.on('error', reject);
+    });
+  const viaTailscale = (from, extra = {}) => hostGet({ 'X-Forwarded-For': from, Authorization: 'Bearer aiwiki_stale', ...extra });
+  for (let i = 0; i < 20; i++) await viaTailscale('100.64.0.1', { 'CF-Connecting-IP': `203.0.113.${i}` });
+  check('twenty wrong tokens hold that Tailscale device, whatever it claims', (await viaTailscale('100.64.0.1', { 'CF-Connecting-IP': '203.0.113.99' })) === 429);
+  check('and only that device', (await viaTailscale('100.64.0.2')) === 401 &&
+    (await hostGet({ 'X-Forwarded-For': '100.64.0.1', Authorization: `Bearer ${voice}` })) === 429);
   const askStream = await bearer(voice, 'POST', '/api/ask', { question: 'Please show me page house/cellar', stream: true });
   const events = (await askStream.text()).trim().split('\n').map((l) => JSON.parse(l));
   const said = events.filter((e) => e.type === 'status').map((e) => e.text);

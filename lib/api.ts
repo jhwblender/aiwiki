@@ -66,9 +66,15 @@ export function isResponse(v: unknown): v is NextResponse {
 
 // The address a request came from. Behind Cloudflare or a reverse proxy the socket is the proxy, so
 // its forwarding headers say who it is; these can be made up by someone reaching the server
-// directly, which only matters to the per-address limit (the per-account limit still holds).
+// directly, which only matters to the per-address limits (the per-account limit still holds).
+// Through Tailscale Serve (a *.ts.net address) the device's own tailnet address is the last
+// X-Forwarded-For entry, which Tailscale writes itself; a Cloudflare header there would come from
+// the device, so it is not believed.
 export function clientAddress(req: NextRequest): string {
-  return (req.headers.get('cf-connecting-ip') ?? req.headers.get('x-forwarded-for')?.split(',')[0] ?? req.headers.get('x-real-ip') ?? '').trim();
+  const host = (req.headers.get('host') ?? '').split(':')[0].toLowerCase();
+  const forwarded = (req.headers.get('x-forwarded-for') ?? '').split(',').map((a) => a.trim()).filter(Boolean);
+  if (host.endsWith('.ts.net')) return forwarded.at(-1) ?? '';
+  return (req.headers.get('cf-connecting-ip') ?? forwarded[0] ?? req.headers.get('x-real-ip') ?? '').trim();
 }
 
 // On an https address the cookie is only ever sent over https; on plain http (inside the LAN) it
