@@ -1424,6 +1424,18 @@ try {
   const basicsPast = await ask('history of page docs/basics');
   check('it is reminded of what people rejected on a page', /Suggestions people rejected on this page/.test(basicsRead) && /by Kim/.test(basicsRead), basicsRead.slice(-600));
   check('and can look up what was rejected', /rejected by Kim: change "/.test(basicsPast), basicsPast.slice(-900));
+  await api('PUT', '/api/page', { path: 'house/shed', content: '# Shed\n\nWhat is in the shed.\n\nThe red mower needs new blades every spring.\n\nThe ladder is stored on two hooks by the door.\n\nPaint cans sit on the low shelf near the window.\n', user: 'Kim' });
+  await api('PUT', '/api/page', { path: 'house/shed', content: '# Shed\n\nWhat is in the shed.\n\nThe ladder is stored on three hooks by the door.\n', user: 'Kim' });
+  await api('PUT', '/api/page', { path: 'house/garage', content: '# Garage\n\nWhat is in the garage.\n\nPaint cans sit on the low shelf near the window.\n', user: 'Kim' });
+  const lostReport = await ask('Please check for lost text');
+  const lostPart = lostReport.split('Rejected on purpose')[0];
+  check('one call finds what is on no page now', /red mower needs new blades/.test(lostPart) && /taken out of "house\/shed", a page that is still there, by Kim/.test(lostPart), lostReport.slice(0, 1500));
+  check('text that moved or was reworded is not called lost', !/Paint cans/.test(lostPart) && !/stored on two hooks/.test(lostPart) && /updated in place/.test(lostReport) && /Rejected on purpose/.test(lostReport), lostReport.slice(0, 1500));
+  check('a restricted page is left out of it', !/walrus|zebra/i.test(lostReport));
+  const endless = await chat('Please read everything forever', 'Alex', 'local', 'e2e-endless');
+  check('a chat gets 20 rounds and answers on the last one', endless.reply === 'LAST-ROUND-ANSWER after 19 rounds' && endless.trace.length === 19, JSON.stringify({ reply: endless.reply, n: endless.trace?.length }));
+  const blank = await chat('Please answer blankly', 'Alex', 'local', 'e2e-blank');
+  check('an empty answer is asked for again', blank.reply === 'SECOND-TRY', JSON.stringify(blank));
   check('and nothing from either text is lost', ['Old chairs.', 'Jars of plums.', 'What the cellar holds.', 'for everyone.'].every((t) => pageFile('house/cellar').includes(t)), pageFile('house/cellar'));
 
   // an approved edit is undone on top of later changes, and refused when they overlap

@@ -391,6 +391,23 @@ const SCENARIOS = [
     reply: (tools) => tools,
   },
   {
+    keyword: 'check for lost text',
+    steps: [{ name: 'find_lost_text', args: {} }],
+    reply: (tools) => tools,
+  },
+  {
+    // answers with nothing the first time, as local models now and then do
+    keyword: 'answer blankly',
+    steps: [{ name: 'list_pages', args: {} }],
+    reply: (tools, system, messages) => (messages?.some((m) => /Your last reply was empty/.test(String(m.content))) ? 'SECOND-TRY' : ''),
+  },
+  {
+    // keeps asking for tools until told it is out of rounds
+    keyword: 'read everything forever',
+    steps: Array.from({ length: 30 }, () => ({ name: 'list_pages', args: {} })),
+    reply: () => 'NEVER-HERE',
+  },
+  {
     keyword: 'search the past for',
     steps: [{ name: 'search_history', args: (text) => ({ query: text.match(/search the past for (.+)/i)[1] }) }],
     reply: (tools) => tools,
@@ -541,11 +558,11 @@ function toolTexts(messages) {
 
 // The agent's automatic follow-up when a reply claims a change without calling a tool
 function isNudge(m) {
-  return typeof m.content === 'string' && m.content.startsWith('(Automatic check)');
+  return typeof m.content === 'string' && m.content.startsWith('(Automatic');
 }
 
-function replyFor(scenario, toolText, system = '') {
-  return typeof scenario.reply === 'function' ? scenario.reply(toolText, system) : scenario.reply;
+function replyFor(scenario, toolText, system = '', messages = []) {
+  return typeof scenario.reply === 'function' ? scenario.reply(toolText, system, messages) : scenario.reply;
 }
 
 function pick(messages) {
@@ -593,6 +610,8 @@ function respond(body) {
     message.tool_calls = [{ id: 'call_ping', type: 'function', function: { name: 'ping', arguments: '{}' } }];
   } else if (!scenario) {
     message.content = /reply with the single word/i.test(String(messages.at(-1)?.content)) ? 'ready' : NOT_A_MODEL;
+  } else if (/This is your last step/.test(String(messages.at(-1)?.content ?? ''))) {
+    message.content = `LAST-ROUND-ANSWER after ${toolTurns} rounds`;
   } else if (toolTurns < scenario.steps.length && scenario.steps[toolTurns].text) {
     message.content = scenario.steps[toolTurns].text; // a reply with no tool call
   } else if (toolTurns < scenario.steps.length) {
@@ -600,7 +619,7 @@ function respond(body) {
     const args = typeof step.args === 'function' ? step.args(String(messages[lastUserIdx]?.content ?? ''), toolTexts(messages)) : step.args;
     message.tool_calls = [{ id: `call_${toolTurns}`, type: 'function', function: { name: step.name, arguments: JSON.stringify(args) } }];
   } else {
-    message.content = replyFor(scenario, toolTexts(messages), String(messages.find((m) => m.role === 'system')?.content ?? ''));
+    message.content = replyFor(scenario, toolTexts(messages), String(messages.find((m) => m.role === 'system')?.content ?? ''), messages);
   }
   return {
     id: 'mock',

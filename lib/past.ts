@@ -1,5 +1,5 @@
 import { readBlobs, wikiLog, type Logged } from './history';
-import { listPages } from './wiki';
+import { listPages, readPage } from './wiki';
 import { segments } from './diff';
 import { rejectedItems } from './proposals';
 import { db } from './db';
@@ -222,6 +222,83 @@ export async function searchHistory(query: string, visible: Visible): Promise<st
   if (!best.length) return 'No removed text or rejected suggestion mentions that. Try fewer or other words.';
   const more = best.length > PER_CALL ? `\n(${best.length - PER_CALL} more; use more specific words to narrow it down)` : '';
   return `${PAST} Some of it may still be on another page; check with search_pages.\n\n${best.slice(0, PER_CALL).map((h) => h.text).join('\n')}${more}`;
+}
+
+// Four-word runs of a text, to tell whether its wording survives somewhere, however the paragraphs were cut
+function runsOf(text: string): string[] {
+  const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  if (words.length < 4) return words.length ? [words.join(' ')] : [];
+  return words.slice(0, -3).map((_, i) => words.slice(i, i + 4).join(' '));
+}
+
+// How much of a paragraph's vocabulary another text uses: a small fix ("two hooks" to "three hooks")
+// keeps nearly all of it
+function wordsKept(text: string, other: string): number {
+  const words = new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+  const theirs = new Set(other.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+  return words.size ? [...words].filter((w) => theirs.has(w)).length / words.size : 1;
+}
+
+function share(runs: string[], within: Set<string>): number {
+  return runs.length ? runs.filter((r) => within.has(r)).length / runs.length : 1;
+}
+
+// Headings, dividers, a lone link and other scraps are not information that can be lost
+const SCRAP = (block: string) => block.trim().startsWith('#') || (block.match(/[\p{L}\p{N}]+/gu) ?? []).length < 5;
+
+type Lost = { at: string; page: string; text: string; how: string };
+
+// The whole check in one go, worked out without a model: every paragraph ever removed, with removed pages,
+// whose wording is on no page now, and rejected suggestions not on the wiki either. A paragraph replaced
+// by one that keeps much of its wording was updated, not lost, and is only counted.
+export async function lostText(section: string, skip: number, visible: Visible): Promise<string> {
+  const inScope = (p: string) => !section || p === section || p.startsWith(section + '/');
+  const now = new Set<string>();
+  for (const { path } of await listPages()) if (visible(path)) for (const r of runsOf((await readPage(path)) ?? '')) now.add(r);
+  const { all, places } = await touches();
+  const readable = all.filter((t) => !t.relinked && (t.kind === 'edited' || t.kind === 'removed') && t.paths.every(visible) && t.paths.some(inScope));
+  const lost: Lost[] = [];
+  const seen = new Set<string>();
+  let updated = 0;
+  let kept = 0;
+  for (const [t, hunks] of await hunksOf(readable)) {
+    for (const h of hunks) {
+      for (const block of h.removed) {
+        const runs = runsOf(block);
+        const key = runs.join('|');
+        if (SCRAP(block) || seen.has(key)) continue;
+        seen.add(key); // newest first, so a paragraph removed more than once is told once, at its last removal
+        if (share(runs, now) >= 0.6) kept++;
+        else if (h.added.some((a) => wordsKept(block, a) >= 0.6)) updated++;
+        else {
+          const at = t.paths[t.paths.length - 1];
+          const page =
+            t.kind === 'removed'
+              ? `the page "${t.from}" was removed`
+              : `taken out of "${t.from}"${at !== t.from ? ` (now "${at}")` : ''}, a page that is still there`;
+          lost.push({ at: t.log.at, page, text: block, how: byWhom(t.log) });
+        }
+      }
+    }
+  }
+  const turnedDown: Lost[] = [];
+  for (const r of (await rejections(places)).filter((r) => r.paths.every(visible) && r.paths.some(inScope))) {
+    const missing = r.hunks.flatMap((h) => h.added).filter((b) => !SCRAP(b) && share(runsOf(b), now) < 0.6);
+    if (missing.length) turnedDown.push({ at: r.at, page: `"${r.path}"`, text: missing.join(' / '), how: describeRejected(r).replace(/^\S+ /, '') });
+  }
+  const where = section ? ` in "${section}"` : '';
+  const lines = [
+    `Checked every change to the wiki${where} that this person may see: ${lost.length} removed paragraph${lost.length === 1 ? '' : 's'} with wording found on no page now, ` +
+      `${turnedDown.length} rejected suggestion${turnedDown.length === 1 ? '' : 's'} not on the wiki, ${updated} updated in place (replaced by a newer version of the same text) ` +
+      `and ${kept} removed but still on a page. Most removals are on purpose; say which of these look like real losses, and offer to suggest putting back what should stay.`,
+  ];
+  const shown = lost.slice(skip, skip + 15);
+  if (shown.length) lines.push(`Not found on any page now, newest first:\n${shown.map((l) => `- ${DAY(l.at)} ${l.page}, ${l.how}\n   "${clip(l.text, 300)}"`).join('\n')}`);
+  if (lost.length > skip + shown.length) lines.push(`${lost.length - skip - shown.length} more: call find_lost_text again with skip ${skip + shown.length}.`);
+  if (!skip && turnedDown.length) {
+    lines.push(`Rejected on purpose, so likely not losses:\n${turnedDown.slice(0, 8).map((l) => `- ${DAY(l.at)} ${l.page}, ${l.how}\n   "${clip(l.text, 200)}"`).join('\n')}${turnedDown.length > 8 ? `\n(and ${turnedDown.length - 8} more)` : ''}`);
+  }
+  return lines.join('\n\n');
 }
 
 // A short reminder beside a page's text, so something people turned down is not suggested again unasked

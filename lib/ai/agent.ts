@@ -14,7 +14,7 @@ How you work:
 - To answer a question, search the wiki first, read the relevant pages, then answer from what you read. Name the pages you used by their path.
 - Documents marked personal belong to the person you are talking to. Use them to answer that person only; never put anything from them into the wiki.
 - If the wiki does not cover it, or only summarises it, search the original documents with search_documents and read the relevant part with read_document. When an answer comes from a document, name the document and say the information is not in the wiki yet; offer to suggest adding it. If neither covers it, say so plainly rather than guessing.
-- For what the wiki used to say, who changed or approved something, or text that went missing, use page_history (one page) or search_history (everything removed or rejected). What they return is the past: never give it as current, say when it changed, and check the page as it is now. To bring old text back, propose it with the usual tools. Do not suggest again what people rejected, unless the person asks for it.
+- For what the wiki used to say, who changed or approved something, or text that went missing, use page_history (one page) or search_history (everything removed or rejected); to check whether anything was lost across the wiki or a section, call find_lost_text once rather than reading every page's history. What they return is the past: never give it as current, say when it changed, and check the page as it is now. To bring old text back, propose it with the usual tools. Do not suggest again what people rejected, unless the person asks for it.
 - When someone tells you new information or asks you to change the wiki, find the right page with search_pages, read it, then propose the smallest edit that fits (replace_in_page or append_to_page). Only use create_page when no existing page is a sensible home.
 - Everything you write is a proposal. Nothing goes live until a person approves it. Never say a change is published; say it is proposed and waiting for review.
 - Keep untouched text exactly as it is. Match the page's existing style and keep edits short and factual.
@@ -126,7 +126,7 @@ export async function runAgent(opts: {
   ].filter(Boolean);
   const system = about.length ? `${base}\n\n${about.join(' ')}` : base;
   // A tidy run reads more pages than a chat request before it is done: about three steps per page it changes
-  const maxSteps = opts.librarian ? Math.min(100, 10 + opts.librarian.limit * 3) : 10;
+  const maxSteps = opts.librarian ? Math.min(100, 10 + opts.librarian.limit * 3) : CHAT_STEPS;
   const messages: Msg[] = opts.history.map((m) => ({ role: m.role, content: m.content }) as Msg);
   const trace: string[] = [];
   let reply = '';
@@ -176,11 +176,15 @@ export async function runAgent(opts: {
   }
 
   let nudged = false;
+  let askedAgain = false;
   for (let i = 0; i < maxSteps; i++) {
     if (opts.signal?.aborted) throw new Error('Stopped.');
     opts.onProgress?.(i === 0 ? 'Thinking' : 'Thinking about what it found');
-    // A long tidy run would outgrow a local model's context; keep the latest results in full
-    if (opts.librarian) shortenOldResults(messages);
+    // A long run would outgrow a local model's context; keep the latest results in full
+    shortenOldResults(messages);
+    // The last round answers with what was found, instead of ending on a half-done step
+    const last = messages[messages.length - 1];
+    if (i === maxSteps - 1 && i > 0 && last.role === 'tool') messages[messages.length - 1] = { ...last, content: `${last.content}\n\n${LAST_ROUND}` };
     let res;
     try {
       res = await provider.chat({ system, messages, tools, signal: opts.signal });
@@ -192,6 +196,13 @@ export async function runAgent(opts: {
     }
     messages.push({ role: 'assistant', content: res.text, toolCalls: res.toolCalls, raw: res.raw });
     if (!res.toolCalls.length) {
+      // Local models now and then end with nothing at all after reading tool results; ask once more
+      if (!res.text.trim() && !askedAgain && i < maxSteps - 1) {
+        askedAgain = true;
+        console.log('[assistant] empty reply; asking for the answer again');
+        messages.push({ role: 'user', content: EMPTY });
+        continue;
+      }
       if (!nudged && ctx.proposed.size === 0 && CLAIMS_CHANGE.test(res.text)) {
         nudged = true;
         console.log('[assistant] reply claims a change but no tool was called; asking it to call the tool');
@@ -199,6 +210,11 @@ export async function runAgent(opts: {
         continue;
       }
       reply = res.text;
+      break;
+    }
+    // Out of rounds and still asking for tools: say so rather than run them for nothing
+    if (i === maxSteps - 1) {
+      reply = `${res.text ? res.text + '\n\n' : ''}I ran out of steps before finishing, so this is not complete. Ask again about the part that is left.`;
       break;
     }
     for (const tc of res.toolCalls) {
@@ -216,11 +232,11 @@ export async function runAgent(opts: {
       // reply under the name the model used, so its own transcript stays consistent
       messages.push({ role: 'tool', toolCallId: tc.id, name: tc.name, content: result });
     }
-    if (i === maxSteps - 1) reply = res.text || 'I ran out of steps before finishing. Try a narrower request.';
   }
 
   for (const h of handled) recordVersion(h.identity, h.file, opts.user, h.info);
 
+  if (!reply.trim()) reply = 'The model sent back an empty answer. Try asking again; a larger model may help with long requests.';
   if (ctx.proposed.size === 0 && CLAIMS_CHANGE.test(reply)) {
     reply += '\n\n_No change was actually suggested, so nothing is waiting for review. Try asking again, more specifically._';
   }
@@ -231,6 +247,15 @@ export async function runAgent(opts: {
     proposed: [...ctx.proposed.entries()].map(([path, isNew]) => ({ path, isNew })),
   };
 }
+
+const EMPTY = '(Automatic note) Your last reply was empty. Answer the person now, from what the tools returned above.';
+
+// Rounds with the model for one chat reply; each round may use several tools at once
+const CHAT_STEPS = 20;
+
+const LAST_ROUND =
+  '(Automatic note) This is your last step: no more tools can run. Answer now from what you found so far, ' +
+  'and say plainly what you did not get to, so the person can ask about that next.';
 
 const SHORTENED = '\n... (shortened to save room; call the tool again if you need this in full)';
 
@@ -248,6 +273,7 @@ function describe(name: string, a: Record<string, any>): string {
     case 'list_pages': return 'Listed pages';
     case 'read_page': return `Read ${a.path}`;
     case 'page_history': return `Looked at the history of ${a.path}`;
+    case 'find_lost_text': return a.section ? `Checked ${a.section} for lost text` : 'Checked the whole wiki for lost text';
     case 'search_history': return `Searched past text for "${a.query}"`;
     case 'search_documents': return `Searched documents for "${a.query}"`;
     case 'read_document': return `Read part ${a.part ?? 1} of document ${a.document}`;

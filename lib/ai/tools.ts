@@ -4,11 +4,11 @@ import type { PendingSet } from '../types';
 import { toBlocks } from '../diff';
 import { documentInfo, findDocumentByName, readDocumentPart, searchDocuments } from '../docsearch';
 import { db } from '../db';
-import { librarianSettings, surveySection, WHOLE } from '../librarian';
+import { isWhole, librarianSettings, surveySection, WHOLE } from '../librarian';
 import { summaryOf, withSummary } from '../structure';
 import { summaryProblem } from '../summary';
 import { addCalendarEntry, removeCalendarEntry, findCalendarBlock, parseCalendar } from '../calendar';
-import { pageHistory, rejectedHere, searchHistory } from '../past';
+import { lostText, pageHistory, rejectedHere, searchHistory } from '../past';
 import type { Access } from '../access';
 import type { ToolDef } from './providers';
 
@@ -127,6 +127,19 @@ export const toolDefs: ToolDef[] = [
       'Search text that was removed from the wiki, with removed pages and rejected suggestions, when something used to be there or is missing. Two or three distinct keywords, not a sentence. ' +
       'For what the wiki says now use search_pages.',
     parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+  },
+  {
+    name: 'find_lost_text',
+    description:
+      'Check the whole wiki, or one section, for information that may have been lost: every paragraph ever removed, removed pages included, whose wording is on no page now, and rejected suggestions not on the wiki. ' +
+      'One call does the whole check; use it instead of reading each page\'s history when asked whether anything was lost.',
+    parameters: {
+      type: 'object',
+      properties: {
+        section: { type: 'string', description: 'A section to check, for example "home"; leave it out for the whole wiki' },
+        skip: { type: 'number', description: 'How many results to pass over, to see more; 0 if not given' },
+      },
+    },
   },
   {
     name: 'search_documents',
@@ -438,7 +451,7 @@ function missing(name: string, args: Record<string, any>): string | null {
 }
 
 // What an organise run may use: reading, and the two structural changes
-export const ORGANISE_TOOLS = new Set(['search_pages', 'list_pages', 'read_page', 'page_history', 'search_history', 'search_documents', 'read_document', 'survey_section', 'set_summary', 'move_page']);
+export const ORGANISE_TOOLS = new Set(['search_pages', 'list_pages', 'read_page', 'page_history', 'search_history', 'find_lost_text', 'search_documents', 'read_document', 'survey_section', 'set_summary', 'move_page']);
 
 // Tools that read or change one page's text. Used on a path a pending move is bringing a page to,
 // they work on that page where it is now; the move carries the result along, so approving the
@@ -568,6 +581,13 @@ async function runToolAt(name: string, args: Record<string, any>, ctx: ToolConte
         return pageHistory(normalizePath(String(args.path ?? '')), Math.max(0, Math.floor(Number(args.skip) || 0)), ctx.access.visible);
       case 'search_history':
         return searchHistory(String(args.query ?? ''), ctx.access.visible);
+      case 'find_lost_text': {
+        let section = '';
+        try {
+          section = args.section && !isWhole(String(args.section)) ? normalizePath(String(args.section)) : '';
+        } catch {}
+        return lostText(section, Math.max(0, Math.floor(Number(args.skip) || 0)), ctx.access.visible);
+      }
       case 'replace_in_page': {
         const p = normalizePath(String(args.path ?? ''));
         const oldText = String(args.old_text ?? '');
