@@ -16,8 +16,10 @@ Both are read-only. Nothing a client does through them changes the wiki.
 Reach the wiki over Tailscale, so the same address works at home and away:
 
 ```
-http://<NAS Tailscale name or 100.x address>:3190
+https://<nas>.<tailnet>.ts.net
 ```
+
+The NAS publishes the wiki to the tailnet with Tailscale Serve, so the address is https and only devices on the tailnet reach it. Ask the wiki's admin for the exact name.
 
 The public address (`wiki.lucenforge.com`) sits behind a browser sign-in and will not work for programs.
 
@@ -86,7 +88,7 @@ Without streaming, the reply is `{"answer": "...", "sources": [...], "partial": 
 Example:
 
 ```bash
-curl -N http://<nas>:3190/api/ask \
+curl -N https://<nas>.<tailnet>.ts.net/api/ask \
   -H "Authorization: Bearer $AIWIKI_TOKEN" -H "Content-Type: application/json" \
   -d '{"question":"How many vacation days do new staff get?","stream":true}'
 ```
@@ -96,7 +98,7 @@ curl -N http://<nas>:3190/api/ask \
 Streamable HTTP, stateless, same `Authorization: Bearer` header. Client configuration, for example in Claude Code:
 
 ```json
-{ "mcpServers": { "wiki": { "type": "http", "url": "http://<nas>:3190/api/mcp", "headers": { "Authorization": "Bearer aiwiki_..." } } } }
+{ "mcpServers": { "wiki": { "type": "http", "url": "https://<nas>.<tailnet>.ts.net/api/mcp", "headers": { "Authorization": "Bearer aiwiki_..." } } } }
 ```
 
 Tools:
@@ -120,7 +122,7 @@ A token also works on the wiki's own reading addresses, each answering JSON:
 - `GET /api/structure`: sections with their summaries
 
 ```bash
-curl http://<nas>:3190/api/search?q=vacation -H "Authorization: Bearer $AIWIKI_TOKEN"
+curl https://<nas>.<tailnet>.ts.net/api/search?q=vacation -H "Authorization: Bearer $AIWIKI_TOKEN"
 ```
 
 ## Rules for the client's model
