@@ -396,6 +396,12 @@ const SCENARIOS = [
     reply: (tools) => tools,
   },
   {
+    // a follow-up answered from what was read before, with no tools
+    keyword: 'and where was that',
+    steps: [],
+    reply: (tools, system, messages) => (messages?.some((m) => m.role === 'assistant' && /Jars of plums/.test(JSON.stringify(m.content))) ? 'It was on the Cellar page.' : 'NO-MEMORY'),
+  },
+  {
     // answers with nothing the first time, as local models now and then do
     keyword: 'answer blankly',
     steps: [{ name: 'list_pages', args: {} }],
@@ -703,13 +709,14 @@ function respondAnthropic(body) {
   let content;
   let stop = 'end_turn';
   if (!scenario) content = [thinking, { type: 'text', text: NOT_A_MODEL }];
+  else if (/This is your last step/.test(JSON.stringify(msgs.at(-1)?.content ?? ''))) content = [thinking, { type: 'text', text: `LAST-ROUND-ANSWER after ${turns} rounds` }];
   else if (turns < scenario.steps.length && scenario.steps[turns].text) content = [thinking, { type: 'text', text: scenario.steps[turns].text }];
   else if (turns < scenario.steps.length) {
     const step = scenario.steps[turns];
     const args = typeof step.args === 'function' ? step.args(textOf(lastUserText ?? ''), toolTexts(msgs)) : step.args;
     content = [thinking, { type: 'tool_use', id: `toolu_${turns}`, name: step.name, input: args }];
     stop = 'tool_use';
-  } else content = [thinking, { type: 'text', text: replyFor(scenario, toolTexts(msgs), typeof body.system === 'string' ? body.system : (body.system ?? []).map((b) => b?.text ?? '').join('\n')) }];
+  } else content = [thinking, { type: 'text', text: replyFor(scenario, toolTexts(msgs), typeof body.system === 'string' ? body.system : (body.system ?? []).map((b) => b?.text ?? '').join('\n'), msgs) }];
   return {
     status: 200,
     body: {

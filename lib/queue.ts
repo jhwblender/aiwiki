@@ -595,11 +595,13 @@ export function beginChat() {
   }
 }
 
-export function endChat() {
+// A program asking (a voice assistant) is answered and done, so it holds filing back only briefly;
+// a person in the chat is given the full quiet time to read and type
+export function endChat(holdSeconds = chatHoldSeconds()) {
   worker.chatsActive = Math.max(0, worker.chatsActive - 1);
   if (!worker.chatsActive) {
     // The quiet time after a reply: filing waits a moment before it takes the model back
-    worker.chatHoldUntil = Date.now() + chatHoldSeconds() * 1000;
+    worker.chatHoldUntil = Math.max(worker.chatHoldUntil, Date.now() + holdSeconds * 1000);
     kick();
   }
 }

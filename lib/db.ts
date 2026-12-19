@@ -256,6 +256,23 @@ function migrate(d: Database.Database) {
       expires_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_name);
+    CREATE TABLE IF NOT EXISTS api_tokens (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_name TEXT NOT NULL REFERENCES users(name),
+      label TEXT NOT NULL,
+      hash TEXT NOT NULL UNIQUE,
+      scopes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      last_used_at TEXT,
+      revoked_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS ask_chats (
+      chat_id TEXT NOT NULL,
+      owner TEXT NOT NULL,
+      messages TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (owner, chat_id)
+    );
     CREATE TABLE IF NOT EXISTS user_groups (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { roleRank, sessionUser, COOKIE_NAME } from '@/lib/auth';
 import type { SessionUser } from '@/lib/auth';
 import type { Access, Level } from '@/lib/access';
+import { addressHeld, overPace, tokenUser, wrongToken } from '@/lib/tokens';
 
 export function fail(e: unknown, status = 400) {
   const message = e instanceof Error ? e.message : String(e);
@@ -10,12 +11,43 @@ export function fail(e: unknown, status = 400) {
 
 // Every route calls this first. The minimum role is checked; the returned user name is what
 // edits and suggestions are recorded under, so nobody can post under someone else's name.
+// A program signs in with a token instead of the cookie and becomes the same person, so every access
+// rule applies unchanged. Tokens only read: they reach the routes below and nothing else.
 export function requireUser(req: NextRequest, minRole: 'viewer' | 'editor' | 'admin' = 'viewer'): SessionUser | NextResponse {
-  const user = sessionUser(req);
+  const bearer = req.headers.get('authorization')?.match(/^Bearer\s+(\S+)\s*$/i)?.[1];
+  const user = bearer ? programUser(req, bearer) : sessionUser(req);
+  if (isResponse(user)) return user;
   if (!user) return NextResponse.json({ error: 'Sign in first.' }, { status: 401 });
   if (roleRank(user.role) < roleRank(minRole)) {
     return NextResponse.json({ error: `Needs the ${minRole} role.` }, { status: 403 });
   }
+  return user;
+}
+
+// What a token may reach: reading pages and search, asking questions, and the MCP tools
+const PROGRAM_ROUTES: [string, RegExp][] = [
+  ['GET', /^\/api\/(search|pages|page|structure|me)$/],
+  ['POST', /^\/api\/ask$/],
+  ['GET', /^\/api\/ask\/runs\/[^/]+$/],
+  ['*', /^\/api\/mcp$/],
+];
+
+function programUser(req: NextRequest, bearer: string): SessionUser | NextResponse {
+  const address = clientAddress(req) || 'direct';
+  if (addressHeld(address)) {
+    return NextResponse.json({ error: 'Too many wrong tokens from this address. Wait 15 minutes, then try again.' }, { status: 429, headers: { 'Retry-After': '900' } });
+  }
+  const user = tokenUser(bearer);
+  if (!user) {
+    wrongToken(address);
+    return NextResponse.json({ error: 'This token is not valid, or it was revoked. Make a new one on the wiki.' }, { status: 401 });
+  }
+  const path = req.nextUrl.pathname;
+  if (!PROGRAM_ROUTES.some(([method, route]) => (method === '*' || method === req.method) && route.test(path))) {
+    return NextResponse.json({ error: 'A token can only read the wiki and ask questions; this needs signing in on the wiki itself.' }, { status: 403 });
+  }
+  const wait = overPace(user.token.id);
+  if (wait) return NextResponse.json({ error: `Too many requests with this token. Wait ${wait} seconds.` }, { status: 429, headers: { 'Retry-After': String(wait) } });
   return user;
 }
 

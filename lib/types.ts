@@ -120,4 +120,8 @@ export type ChatResponse = {
   trace: string[];
   proposed: { path: string; isNew: boolean }[];
   error?: string;
+  // the run used all its rounds, so the answer may leave something out
+  partial?: boolean;
+  // pages an answer for a program came from
+  sources?: { title: string; path: string }[];
 };

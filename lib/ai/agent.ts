@@ -1,5 +1,5 @@
 import { getProvider, Msg } from './providers';
-import { normalizeCall, ORGANISE_TOOLS, runTool, toolDefs, ToolContext } from './tools';
+import { normalizeCall, ORGANISE_TOOLS, READ_TOOLS, runTool, toolDefs, ToolContext } from './tools';
 import type { ChatMsg, ChatResponse } from '../types';
 import { getFile } from '../files';
 import { folderContext } from '../folderContext';
@@ -99,6 +99,11 @@ export async function runAgent(opts: {
   // A librarian run: Tidy over one section, or Organise over the whole wiki, with a cap on how many
   // pages it may suggest changes to
   librarian?: { section: string; limit: number; organise?: boolean };
+  // A program asking through a token: only reading tools, personal documents only when allowed,
+  // and optionally an answer meant to be read aloud
+  program?: { personal: boolean; spoken: boolean; steps: number };
+  // Called as each tool starts, with what it was asked, so a program can say what is happening
+  onTool?: (name: string, args: Record<string, any>) => void | Promise<void>;
 }): Promise<ChatResponse> {
   const provider = getProvider(opts.providerId);
   const last = [...opts.history].reverse().find((m) => m.role === 'user');
@@ -115,18 +120,29 @@ export async function runAgent(opts: {
     files: [],
     librarian: opts.librarian ? { section: opts.librarian.section, organise: opts.librarian.organise } : undefined,
     limit: opts.librarian?.limit,
+    readOnly: !!opts.program,
+    noPersonal: opts.program ? !opts.program.personal : undefined,
   };
 
-  const base = opts.librarian ? `${SYSTEM}\n\n${opts.librarian.organise ? ORGANISE : TIDY}` : SYSTEM;
+  const base = opts.librarian
+    ? `${SYSTEM}\n\n${opts.librarian.organise ? ORGANISE : TIDY}`
+    : opts.program
+      ? `${SYSTEM}\n\n${READ_ONLY}${opts.program.spoken ? `\n\n${SPOKEN}` : ''}`
+      : SYSTEM;
   // Organising only arranges pages and writes summaries, so the model is only offered those tools
-  const tools = opts.librarian?.organise ? toolDefs.filter((t) => ORGANISE_TOOLS.has(t.name)) : toolDefs;
+  const tools = opts.librarian?.organise
+    ? toolDefs.filter((t) => ORGANISE_TOOLS.has(t.name))
+    : opts.program
+      ? toolDefs.filter((t) => READ_TOOLS.has(t.name))
+      : toolDefs;
   const about = [
     opts.speaker && `You are talking with "${opts.speaker.replace(/"/g, "'")}"; this is the name of the person signed in to the wiki.`,
     opts.currentPath && `The person is currently viewing the page "${opts.currentPath}".`,
   ].filter(Boolean);
   const system = about.length ? `${base}\n\n${about.join(' ')}` : base;
   // A tidy run reads more pages than a chat request before it is done: about three steps per page it changes
-  const maxSteps = opts.librarian ? Math.min(100, 10 + opts.librarian.limit * 3) : CHAT_STEPS;
+  const maxSteps = opts.librarian ? Math.min(100, 10 + opts.librarian.limit * 3) : (opts.program?.steps ?? CHAT_STEPS);
+  let partial = false;
   const messages: Msg[] = opts.history.map((m) => ({ role: m.role, content: m.content }) as Msg);
   const trace: string[] = [];
   let reply = '';
@@ -184,7 +200,10 @@ export async function runAgent(opts: {
     shortenOldResults(messages);
     // The last round answers with what was found, instead of ending on a half-done step
     const last = messages[messages.length - 1];
-    if (i === maxSteps - 1 && i > 0 && last.role === 'tool') messages[messages.length - 1] = { ...last, content: `${last.content}\n\n${LAST_ROUND}` };
+    if (i === maxSteps - 1 && i > 0 && last.role === 'tool') {
+      messages[messages.length - 1] = { ...last, content: `${last.content}\n\n${LAST_ROUND}` };
+      partial = true;
+    }
     let res;
     try {
       res = await provider.chat({ system, messages, tools, signal: opts.signal });
@@ -214,11 +233,13 @@ export async function runAgent(opts: {
     }
     // Out of rounds and still asking for tools: say so rather than run them for nothing
     if (i === maxSteps - 1) {
-      reply = `${res.text ? res.text + '\n\n' : ''}I ran out of steps before finishing, so this is not complete. Ask again about the part that is left.`;
+      reply = `${res.text ? res.text + (opts.program?.spoken ? ' ' : '\n\n') : ''}I ran out of steps before finishing, so this is not complete. Ask again about the part that is left.`;
+      partial = true;
       break;
     }
     for (const tc of res.toolCalls) {
       const call = normalizeCall(tc.name, tc.args);
+      await opts.onTool?.(call.name, call.args);
       const result = await runTool(call.name, call.args, ctx);
       // One line per tool call in the server log, for checking how a real model behaves
       console.log(`[assistant] ${call.name} ${JSON.stringify(call.args).slice(0, 300)} -> ${result.split('\n')[0].slice(0, 160)}`);
@@ -245,8 +266,20 @@ export async function runAgent(opts: {
     reply,
     trace,
     proposed: [...ctx.proposed.entries()].map(([path, isNew]) => ({ path, isNew })),
+    ...(partial ? { partial } : {}),
   };
 }
+
+// Added when a program asks through a token
+const READ_ONLY =
+  'This conversation comes from a program asking on behalf of a person, and it can only read the wiki: you cannot suggest changes here. ' +
+  'If the person wants something changed or added, say they can ask for it in the wiki itself.';
+
+const SPOKEN =
+  'Your answer will be read aloud by a voice assistant. Answer in one to three short, plain sentences, the way a person would say it. ' +
+  'No markdown, lists, tables, headings, links or page paths; say numbers and dates the way they are spoken. ' +
+  'If it helps, name the page the answer came from by its title, for example "according to the Time off page". ' +
+  'If the wiki does not say, say so in one sentence.';
 
 const EMPTY = '(Automatic note) Your last reply was empty. Answer the person now, from what the tools returned above.';
 

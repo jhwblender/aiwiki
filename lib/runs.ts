@@ -91,8 +91,23 @@ function find(id: string, owner: string): Pick<Run, 'events' | 'finished' | 'lis
   return saved ? { events: JSON.parse(saved.events), finished: true, listeners: new Set() } : null;
 }
 
+// The run's last event, once it has finished: its answer or its error,
+// and every event on the way to it, past ones first, when asked
+export function waitForRun(id: string, onEvent?: (e: RunEvent) => void): Promise<RunEvent> {
+  const r = runs.get(id);
+  if (!r) return Promise.resolve({ type: 'error', error: 'That request is no longer known.' });
+  for (const e of r.events) onEvent?.(e);
+  if (r.finished) return Promise.resolve(r.events[r.events.length - 1]);
+  return new Promise((resolve) => {
+    r.listeners.add((e: RunEvent) => {
+      onEvent?.(e);
+      if (e.type === 'done' || e.type === 'error') resolve(e);
+    });
+  });
+}
+
 // Everything so far, then live events until the run finishes, as newline-delimited JSON
-export function runStream(id: string, owner: string): Response | null {
+export function runStream(id: string, owner: string, shape: (e: RunEvent) => object = (e) => e): Response | null {
   const r = find(id, owner);
   if (!r) return null;
   const encoder = new TextEncoder();
@@ -101,7 +116,7 @@ export function runStream(id: string, owner: string): Response | null {
     start(controller) {
       const send = (e: RunEvent) => {
         try {
-          controller.enqueue(encoder.encode(JSON.stringify(e) + '\n'));
+          controller.enqueue(encoder.encode(JSON.stringify(shape(e)) + '\n'));
           if (e.type === 'done' || e.type === 'error') controller.close();
         } catch {
           unsubscribe();

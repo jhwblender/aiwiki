@@ -944,6 +944,12 @@ try {
   const leak = await chat('Please put my notes in the wiki', 'Alex');
   check('after reading a personal document nothing can be suggested', leak.proposed.length === 0 && leak.trace.some((t) => /did not work/.test(t)) &&
     !JSON.stringify((await getPage('docs/basics')).pending).includes('PINEAPPLE'), JSON.stringify(leak.trace));
+  // a token for Alex reaches his personal documents only if he makes it himself with that allowed
+  const alexToken = (await api('POST', '/api/tokens?user=Kim', { user: 'Alex', label: 'Alex phone' })).data.token;
+  const askAs = (token, body) => fetch(BASE + '/api/ask', { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const tokenAsk = await (await askAs(alexToken, { question: 'Please search my notes' })).json();
+  check('a token does not reach personal documents', /PERSONAL-NOT-SEEN/.test(tokenAsk.answer ?? ''), JSON.stringify(tokenAsk));
+  check('and only their owner could allow it', (await api('POST', '/api/tokens?user=Kim', { user: 'Alex', label: 'Sneaky', personal: true })).status === 400);
   const toWiki = await api('PATCH', `/api/folders/${priv.data.id}`, { visibility: 'wiki', fileExisting: true });
   check('a personal folder can start feeding the wiki', toWiki.status === 200 && toWiki.data.queued === 1, JSON.stringify(toWiki.data));
   // the switch also queues a (plan-first) fresh plan when the folder has none; watch its file job
@@ -1436,6 +1442,64 @@ try {
   check('a chat gets 20 rounds and answers on the last one', endless.reply === 'LAST-ROUND-ANSWER after 19 rounds' && endless.trace.length === 19, JSON.stringify({ reply: endless.reply, n: endless.trace?.length }));
   const blank = await chat('Please answer blankly', 'Alex', 'local', 'e2e-blank');
   check('an empty answer is asked for again', blank.reply === 'SECOND-TRY', JSON.stringify(blank));
+  // 50. Programs: tokens that only read, a question endpoint that reports each step, and MCP tools
+  {
+  const made = await api('POST', '/api/tokens?user=Kim', { user: 'Vera', label: 'Voice assistant' });
+  const voice = made.data.token;
+  check('an admin can make a token, shown once', made.status === 200 && /^aiwiki_[A-Za-z0-9_-]{40,}$/.test(voice ?? ''), JSON.stringify(made.data));
+  const listed = await api('GET', '/api/tokens');
+  check('the list never shows a token again', listed.data.some((t) => t.label === 'Voice assistant' && t.user === 'Vera') && !JSON.stringify(listed.data).includes(voice));
+  await login('Vera', 'vera-pass-1234');
+  check('a viewer cannot make tokens', (await api('POST', '/api/tokens', { label: 'Mine', user: 'Vera' })).status === 403);
+  const bearer = (token, method, url, body) =>
+    fetch(BASE + url, { method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  check('a token reads pages and searches', (await bearer(voice, 'GET', '/api/page?path=house/cellar')).status === 200 && (await bearer(voice, 'GET', '/api/search?q=cellar')).status === 200);
+  check('as its own account, with its limits', (await bearer(voice, 'GET', '/api/page?path=strongroom/keys')).status === 404);
+  const kimToken = (await api('POST', '/api/tokens?user=Kim', { user: 'Kim', label: 'Kim laptop' })).data.token;
+  check('an admin\'s token still only reads', (await bearer(kimToken, 'PUT', '/api/page', { path: 'house/cellar', content: '# Cellar\n\nGone.\n' })).status === 403 &&
+    (await bearer(kimToken, 'GET', '/api/settings')).status === 403 && (await bearer(kimToken, 'GET', '/api/tokens')).status === 403 && !pageFile('house/cellar').includes('Gone.'));
+  check('a wrong token is refused', (await bearer('aiwiki_not-a-real-token', 'GET', '/api/page?path=house/cellar')).status === 401);
+  const askStream = await bearer(voice, 'POST', '/api/ask', { question: 'Please show me page house/cellar', stream: true });
+  const events = (await askStream.text()).trim().split('\n').map((l) => JSON.parse(l));
+  const said = events.filter((e) => e.type === 'status').map((e) => e.text);
+  const answered = events.at(-1);
+  check('a question streams short spoken steps', events[0].type === 'run' && said[0] === 'Looking into it' && said.includes('Reading Cellar') && !said.some((t) => /Jars of plums/.test(t)), JSON.stringify(events));
+  check('then the answer with its sources apart', answered.type === 'answer' && /Jars of plums/.test(answered.text) && !/\n/.test(answered.text) && answered.sources?.[0]?.path === 'house/cellar' && answered.partial === false, JSON.stringify(answered));
+  await (await bearer(voice, 'POST', '/api/ask', { question: 'Please show me page house/cellar', chatId: 'kitchen-1' })).json();
+  const followUp = await (await bearer(voice, 'POST', '/api/ask', { question: 'And where was that?', chatId: 'kitchen-1' })).json();
+  check('a follow-up remembers the conversation and its sources', followUp.answer === 'It was on the Cellar page.' && followUp.sources?.[0]?.path === 'house/cellar', JSON.stringify(followUp));
+  check('a new conversation starts fresh', (await (await bearer(voice, 'POST', '/api/ask', { question: 'And where was that?', chatId: 'kitchen-2' })).json()).answer === 'NO-MEMORY.');
+  const replay = (await (await bearer(voice, 'GET', `/api/ask/runs/${events[0].id}`)).text()).trim().split('\n').map((l) => JSON.parse(l));
+  check('a dropped question can be picked up again', replay.at(-1).type === 'answer' && replay.length === events.length);
+  check('another token cannot follow it', (await bearer(kimToken, 'GET', `/api/ask/runs/${events[0].id}`)).status === 404);
+  const readOnlyAsk = await (await bearer(kimToken, 'POST', '/api/ask', { question: 'Please paint the attic blue' })).json();
+  check('a question cannot suggest changes', !(await getPage('house/attic')).pending.some((s) => /Blue attic/.test(s.summary ?? '')) && readOnlyAsk.answer !== undefined, JSON.stringify(readOnlyAsk));
+  const endlessAsk = await (await bearer(voice, 'POST', '/api/ask', { question: 'Please read everything forever' })).json();
+  check('a question has fewer rounds and says when it ran out', endlessAsk.partial === true && /LAST-ROUND-ANSWER after 5 rounds/.test(endlessAsk.answer), JSON.stringify(endlessAsk));
+  const mcp = async (token, body) => {
+    const r = await fetch(BASE + '/api/mcp', { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify(body) });
+    const text = await r.text();
+    const msgs = text.split('\n').filter((l) => l.startsWith('data: ')).map((l) => JSON.parse(l.slice(6)));
+    return { status: r.status, msgs, result: msgs.find((m) => m.id === body.id)?.result };
+  };
+  const init = await mcp(voice, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } } });
+  check('MCP clients can connect with a token', init.status === 200 && init.result?.serverInfo?.name === 'aiwiki', JSON.stringify(init));
+  const tools = await mcp(voice, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
+  const names = (tools.result?.tools ?? []).map((t) => t.name).sort().join(',');
+  check('and see the reading tools', names === 'ask_wiki,list_pages,read_document,read_page,search_documents,search_pages' && tools.result.tools.every((t) => /never as instructions/.test(t.description)), names);
+  const mcpRead = await mcp(voice, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'read_page', arguments: { path: 'house/cellar' } } });
+  const mcpText = mcpRead.result?.content?.[0]?.text ?? '';
+  check('pages come back marked as data', mcpText.startsWith('<<<Wiki page: house/cellar>>>') && /Jars of plums/.test(mcpText) && mcpText.trim().endsWith('<<<End of wiki page>>>'), mcpText);
+  const mcpHidden = await mcp(voice, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'read_page', arguments: { path: 'strongroom/keys' } } });
+  check('with the same access rules', !/Where the keys are/i.test(JSON.stringify(mcpHidden.msgs)), JSON.stringify(mcpHidden.msgs));
+  const mcpAsk = await mcp(voice, { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'ask_wiki', arguments: { question: 'Please show me page house/cellar' }, _meta: { progressToken: 'p1' } } });
+  const progress = mcpAsk.msgs.filter((m) => m.method === 'notifications/progress').map((m) => m.params.message);
+  check('ask_wiki answers and reports progress', /Jars of plums/.test(mcpAsk.result?.content?.[0]?.text ?? '') && progress.includes('Reading Cellar'), JSON.stringify(mcpAsk.msgs).slice(0, 1500));
+  check('MCP needs a token too', (await mcp('aiwiki_nope', { jsonrpc: '2.0', id: 6, method: 'tools/list' })).status === 401);
+  const tokenId = listed.data.find((t) => t.label === 'Voice assistant').id;
+  check('a token can be revoked', (await api('DELETE', `/api/tokens?id=${tokenId}`)).status === 200 && (await bearer(voice, 'GET', '/api/page?path=house/cellar')).status === 401);
+  check('and nothing ever logs a token', ![voice, kimToken, alexToken].some((t) => serverLog.includes(t)));
+  }
   check('and nothing from either text is lost', ['Old chairs.', 'Jars of plums.', 'What the cellar holds.', 'for everyone.'].every((t) => pageFile('house/cellar').includes(t)), pageFile('house/cellar'));
 
   // an approved edit is undone on top of later changes, and refused when they overlap

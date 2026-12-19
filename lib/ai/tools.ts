@@ -232,10 +232,20 @@ export type ToolContext = {
   // a librarian run: its own source, and no personal documents; organise runs only arrange pages and write summaries
   librarian?: { section: string; organise?: boolean };
   limit?: number; // most pages this run may suggest changes to
+  readOnly?: boolean; // a program asking: only the reading tools work
+  noPersonal?: boolean; // personal documents are out of reach, as for a token not given them
   fileParts?: Map<string, string[]>; // long attached files, by name, read a part at a time
   // files attached to this message, with their document version and where they came from
   files: { filename: string; hash: string; storedPath: string; version: number; folderLabel?: string | null; relPath?: string | null }[];
 };
+
+// Whose personal documents this run may reach: nobody's for a librarian run or a token without them
+function personalOwner(ctx: ToolContext): string {
+  return ctx.librarian || ctx.noPersonal ? '' : ctx.username;
+}
+
+// What a program may use: everything that reads, nothing that suggests
+export const READ_TOOLS = new Set(['search_pages', 'current_time', 'list_pages', 'read_page', 'page_history', 'search_history', 'find_lost_text', 'search_documents', 'read_document']);
 
 async function ensureChangeSet(ctx: ToolContext, summary: string): Promise<number> {
   if (ctx.changeSetId) return ctx.changeSetId;
@@ -485,6 +495,7 @@ async function runToolAt(name: string, args: Record<string, any>, ctx: ToolConte
   const absent = missing(name, args);
   if (absent) return absent;
   const writes = ['replace_in_page', 'append_to_page', 'create_page', 'move_page', 'remove_page', 'set_summary'].includes(name);
+  if (ctx.readOnly && !READ_TOOLS.has(name)) return `Error: ${name} is not available here; this conversation can only read the wiki.`;
   if (ctx.librarian?.organise && !ORGANISE_TOOLS.has(name)) {
     return (
       `Error: organising only arranges pages and writes summaries, so ${name} is not available here. ` +
@@ -701,7 +712,7 @@ async function runToolAt(name: string, args: Record<string, any>, ctx: ToolConte
       }
       case 'search_documents': {
         // A tidy run works for the whole wiki, so personal documents are out of its sight
-        const hits = searchDocuments(String(args.query ?? ''), ctx.librarian ? '' : ctx.username, ctx.access.groupIds);
+        const hits = searchDocuments(String(args.query ?? ''), personalOwner(ctx), ctx.access.groupIds);
         if (!hits.length) return 'No document mentions that.';
         return hits
           .map((h) => {
@@ -713,7 +724,7 @@ async function runToolAt(name: string, args: Record<string, any>, ctx: ToolConte
       }
       case 'read_document': {
         const ref = String(args.document ?? '').trim();
-        const viewer = ctx.librarian ? '' : ctx.username;
+        const viewer = personalOwner(ctx);
         const id = /^\d+$/.test(ref) ? Number(ref) : findDocumentByName(ref.replace(/^document\s+/i, ''), viewer, ctx.access.groupIds);
         const found = id ? documentInfo(id) : null;
         // Someone else's personal document does not exist as far as this person is concerned

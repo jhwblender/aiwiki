@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import Groups from './Groups';
+import Tokens from './Tokens';
 import Link from 'next/link';
 import BackgroundJobs from './BackgroundJobs';
 import Librarian from './Librarian';
@@ -171,6 +172,7 @@ export default function SettingsView() {
             <>
               <People />
               <Groups />
+              <Tokens />
 
               <section className="card">
                 <h2>Local AI model</h2>

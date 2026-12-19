@@ -1,0 +1,36 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { fail, requireUser, isResponse } from '@/lib/api';
+import { createToken, listTokens, revokeToken } from '@/lib/tokens';
+
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+
+// Tokens for programs, managed by admins on the Settings page. A new token's value is in the reply
+// to its creation and nowhere else, ever.
+export async function GET(req: NextRequest) {
+  const user = requireUser(req, 'admin');
+  if (isResponse(user)) return user;
+  return NextResponse.json(listTokens());
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const user = requireUser(req, 'admin');
+    if (isResponse(user)) return user;
+    const b = await req.json();
+    return NextResponse.json(createToken({ user: String(b.user ?? ''), label: String(b.label ?? ''), personal: b.personal === true, by: user.name }));
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const user = requireUser(req, 'admin');
+    if (isResponse(user)) return user;
+    revokeToken(Number(req.nextUrl.searchParams.get('id')));
+    return NextResponse.json({ ok: true });
+  } catch (e) {
+    return fail(e);
+  }
+}
