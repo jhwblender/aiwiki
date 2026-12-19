@@ -55,6 +55,26 @@ export function listTokens(): TokenInfo[] {
   }));
 }
 
+// Switch a token's options without replacing it; the program keeps using the same token
+export function setTokenOptions(id: number, input: { personal?: boolean; suggest?: boolean; by: string }): TokenInfo {
+  const row = db().prepare('SELECT * FROM api_tokens WHERE id = ? AND revoked_at IS NULL').get(id) as Row | undefined;
+  if (!row) throw new Error('That token is not in use.');
+  const scopes = new Set(scopesOf(row.scopes));
+  if (input.personal !== undefined) {
+    if (input.personal && input.by !== row.user_name) throw new Error('Only the account owner can let a token reach their personal documents.');
+    if (input.personal) scopes.add('personal');
+    else scopes.delete('personal');
+  }
+  if (input.suggest !== undefined) {
+    if (input.suggest) scopes.add('suggest');
+    else scopes.delete('suggest');
+  }
+  db().prepare('UPDATE api_tokens SET scopes = ? WHERE id = ?').run([...scopes].sort().join(','), id);
+  const info = listTokens().find((t) => t.id === id);
+  if (!info) throw new Error('That token is not in use.');
+  return info;
+}
+
 export function revokeToken(id: number): void {
   if (db().prepare('UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL').run(new Date().toISOString(), id).changes === 0) {
     throw new Error('That token is not in use.');

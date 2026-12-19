@@ -49,6 +49,13 @@ export default function Tokens() {
     load();
   }
 
+  async function setOption(t: Token, option: 'suggest' | 'personal', on: boolean) {
+    setError('');
+    const r = await fetch('/api/tokens', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: t.id, [option]: on }) });
+    if (!r.ok) setError((await r.json().catch(() => ({}))).error || 'That did not work.');
+    load();
+  }
+
   async function revoke(t: Token) {
     if (!window.confirm(`Revoke "${t.label}"? Programs using it stop working right away.`)) return;
     const r = await fetch(`/api/tokens?id=${t.id}`, { method: 'DELETE' });
@@ -80,15 +87,27 @@ export default function Tokens() {
         </div>
       )}
       {tokens.length > 0 && (
-        <table className="people-table">
+        <table className="people-table token-table">
           <tbody>
             {tokens.map((t) => (
               <tr key={t.id}>
                 <td className="people-name">{t.label}</td>
-                <td className="muted small-text">
-                  as {t.display}
-                  {t.scopes.includes('suggest') ? ', can suggest changes' : ''}
-                  {t.scopes.includes('personal') ? ', with personal documents' : ''}
+                <td className="muted small-text">as {t.display}</td>
+                <td className="small-text token-options">
+                  <label>
+                    <input type="checkbox" checked={t.scopes.includes('suggest')} onChange={(e) => setOption(t, 'suggest', e.target.checked)} /> Can suggest changes
+                  </label>
+                  {(t.user === me || t.scopes.includes('personal')) && (
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={t.scopes.includes('personal')}
+                        disabled={t.user !== me && !t.scopes.includes('personal')}
+                        onChange={(e) => setOption(t, 'personal', e.target.checked)}
+                      />{' '}
+                      Can read {t.user === me ? 'my' : 'their'} personal documents
+                    </label>
+                  )}
                 </td>
                 <td className="muted small-text">last used {when(t.lastUsed)}</td>
                 <td>

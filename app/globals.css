@@ -552,3 +552,9 @@ fieldset.visibility legend { font-size: 13px; font-weight: 500; padding: 0; marg
 /* A new program token, shown once */
 .token-made { border: 1px solid var(--teal); border-radius: 6px; padding: 10px 12px; margin: 8px 0; }
 .token-value { display: block; overflow-wrap: anywhere; font-size: 13px; padding: 6px 8px; background: var(--teal-soft); color: var(--ink); font-family: var(--font-mono); border-radius: 4px; }
+.token-options label { display: block; }
+@media (max-width: 640px) {
+  .token-table tr { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 6px 0; border-bottom: 1px solid var(--rule); }
+  .token-table td { padding: 0; border: none; }
+  .token-table .token-options { flex-basis: 100%; order: 3; }
+}

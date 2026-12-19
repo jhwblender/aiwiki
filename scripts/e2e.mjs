@@ -1528,6 +1528,15 @@ try {
     !(await api('GET', '/api/page?path=strongroom/keys')).data.pending?.length, JSON.stringify(mcpHiddenEdit.msgs).slice(0, 600));
   check('and the token still cannot publish', (await bearer(editor, 'PUT', '/api/page', { path: 'house/cellar', content: '# Cellar\n\nGone.\n' })).status === 403);
   for (const s of [lampSet, fuseSet]) if (s) await api('POST', `/api/proposals/${s.proposalId}/resolve`, { action: 'reject', user: 'Kim' });
+  // options can be switched on a token in use, without replacing it
+  const voiceId = listed.data.find((t) => t.label === 'Voice assistant').id;
+  const switched = await api('PATCH', '/api/tokens', { id: voiceId, suggest: true });
+  const voiceTools = (await mcp(voice, { jsonrpc: '2.0', id: 10, method: 'tools/list' })).result?.tools?.map((t) => t.name) ?? [];
+  check('a token can be given Can suggest changes later', switched.status === 200 && switched.data.scopes.includes('suggest') && voiceTools.includes('suggest_change'), JSON.stringify(switched.data));
+  await api('PATCH', '/api/tokens', { id: voiceId, suggest: false });
+  check('and have it taken away', !((await mcp(voice, { jsonrpc: '2.0', id: 11, method: 'tools/list' })).result?.tools ?? []).some((t) => t.name === 'suggest_change'));
+  check('personal documents stay the owner\'s to open', (await api('PATCH', '/api/tokens', { id: voiceId, personal: true })).status === 400);
+  check('only admins switch options', (await api('PATCH', '/api/tokens', { id: voiceId, suggest: true, user: 'Vera' })).status === 403);
   const tokenId = listed.data.find((t) => t.label === 'Voice assistant').id;
   check('a token can be revoked', (await api('DELETE', `/api/tokens?id=${tokenId}`)).status === 200 && (await bearer(voice, 'GET', '/api/page?path=house/cellar')).status === 401);
   check('and nothing ever logs a token', ![voice, kimToken, alexToken].some((t) => serverLog.includes(t)));
