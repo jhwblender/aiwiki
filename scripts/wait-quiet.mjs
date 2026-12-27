@@ -1,5 +1,5 @@
 // Waits for a moment when the wiki's assistant is not in use, so an update can restart it without
-// cutting off a chat reply or a filing job. Runs inside the wiki's server (deploy.sh pipes it into
+// cutting off a chat reply or a filing job. Runs inside the wiki's server (nas-auto-deploy.sh pipes it into
 // docker exec), where it can read the secret the server wrote at startup.
 //
 // While it waits, the wiki takes no new filing jobs, so the one working can finish. Chats go on as
@@ -62,7 +62,7 @@ while (!s.quiet) {
   said = now;
   if (Date.now() > until) {
     await call('POST', { holdMinutes: 0 });
-    console.error('The assistant stayed busy; the update is built but the wiki was not restarted. Run the deploy again later.');
+    console.error('The assistant stayed busy; the update is built but the wiki was not restarted.');
     process.exit(1);
   }
   await new Promise((r) => setTimeout(r, 5000));
