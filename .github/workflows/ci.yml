@@ -1,0 +1,54 @@
+# Every push to main and every pull request builds the wiki and runs the end-to-end check.
+#
+# When both pass on main, `deployable` moves the `ci-passed` branch to that commit. The NAS
+# deploys ci-passed, not main (scripts/nas-auto-deploy.sh), so a commit that fails its checks
+# never goes live. The NAS needs no GitHub token: it only reads a public branch.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Build and end-to-end check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run e2e
+
+  deployable:
+    name: Mark deployable
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Move ci-passed to this commit
+        run: |
+          # Only ever forward: an older run finishing late must not move it back
+          if git fetch -q origin ci-passed 2>/dev/null \
+             && ! git merge-base --is-ancestor FETCH_HEAD "$GITHUB_SHA"; then
+            echo "ci-passed is already past $GITHUB_SHA, leaving it alone"
+            exit 0
+          fi
+          git push -f origin "$GITHUB_SHA:refs/heads/ci-passed"

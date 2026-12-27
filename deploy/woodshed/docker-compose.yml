@@ -1,5 +1,5 @@
 # AI wiki (wiki.lucenforge.com)
-# Source: /volume1/docker/aiwiki/src (from github.com/jhwblender/aiwiki, uploaded by scripts/deploy.sh)
+# Source: /volume1/docker/aiwiki/src (from github.com/jhwblender/aiwiki, kept current by scripts/nas-auto-deploy.sh)
 # Data:   /volume1/docker/aiwiki/data (pages in git, database, stored files; owned by uid 1000)
 # Public traffic: the Cloudflare tunnel (infinite_pixels_cloudflared on the webproxy network)
 #   routes wiki.lucenforge.com to http://aiwiki_app:3000, behind a Cloudflare Access sign-in.
