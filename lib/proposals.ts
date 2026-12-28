@@ -4,6 +4,7 @@ import { changed } from './pulse';
 import { deletePage, listPages, movePage, planMove, readPage, rewriteLinks, writePage, titleFor } from './wiki';
 import { hunkCount, fromBlocks, merge, normalize, resolveHunk, segments, toBlocks } from './diff';
 import type { PageSourceRef, PendingOp, PendingSet, RejectedItem, Segment, SourceInfo } from './types';
+import { lostWithPage } from './keep';
 
 const now = () => new Date().toISOString();
 
@@ -141,7 +142,7 @@ export function stagedContent(changeSetId: number, pagePath: string): string | n
 }
 
 // Returns false when the text equals the live page, so there is nothing left to suggest
-export async function stageContent(changeSetId: number, pagePath: string, newContent: string): Promise<boolean> {
+export async function stageContent(changeSetId: number, pagePath: string, newContent: string, summary?: string): Promise<boolean> {
   const live = await readPage(pagePath);
   const content = normalize(newContent);
   const d = db();
@@ -151,10 +152,10 @@ export async function stageContent(changeSetId: number, pagePath: string, newCon
     return false;
   }
   d.prepare(
-    `INSERT INTO proposals (change_set_id, page_path, new_content, base_content, is_new, status, created_at)
-     VALUES (?, ?, ?, ?, ?, 'pending', ?)
+    `INSERT INTO proposals (change_set_id, page_path, new_content, base_content, is_new, status, created_at, summary)
+     VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
      ON CONFLICT (change_set_id, page_path) DO UPDATE SET new_content = excluded.new_content, status = 'pending'`,
-  ).run(changeSetId, pagePath, content, normalize(live ?? ''), live === null ? 1 : 0, now());
+  ).run(changeSetId, pagePath, content, normalize(live ?? ''), live === null ? 1 : 0, now(), summary ?? null);
   changed();
   return true;
 }
@@ -213,7 +214,7 @@ export async function suggestEdit(pagePath: string, content: string, user: strin
 export async function pendingForPage(pagePath: string): Promise<PendingSet[]> {
   const rows = db()
     .prepare(
-      `SELECT p.id AS proposal_id, p.new_content, p.base_content, p.replaces, p.is_new, cs.id AS change_set_id, cs.summary, cs.created_by,
+      `SELECT p.id AS proposal_id, p.new_content, p.base_content, p.replaces, p.is_new, cs.id AS change_set_id, COALESCE(p.summary, cs.summary) AS summary, cs.created_by,
               cs.created_at, cs.source_id
        FROM proposals p JOIN change_sets cs ON cs.id = p.change_set_id
        WHERE p.page_path = ? AND p.status = 'pending' ORDER BY p.id`,
@@ -336,11 +337,11 @@ export async function movePageWithRecords(from: string, to: string, user: string
 
 // ---------- structural suggestions (move, remove) ----------
 
-export function stageOp(changeSetId: number, kind: 'move' | 'remove', pagePath: string, newPath: string | null): number {
+export function stageOp(changeSetId: number, kind: 'move' | 'remove', pagePath: string, newPath: string | null, summary?: string): number {
   changed();
   const r = db()
-    .prepare("INSERT INTO page_ops (change_set_id, kind, page_path, new_path, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)")
-    .run(changeSetId, kind, pagePath, newPath, now());
+    .prepare("INSERT INTO page_ops (change_set_id, kind, page_path, new_path, status, created_at, summary) VALUES (?, ?, ?, ?, 'pending', ?, ?)")
+    .run(changeSetId, kind, pagePath, newPath, now(), summary ?? null);
   return Number(r.lastInsertRowid);
 }
 
@@ -371,7 +372,7 @@ async function staleReason(kind: string, pagePath: string, newPath: string | nul
   }
 }
 
-type OpRow = { id: number; change_set_id: number; kind: 'move' | 'remove'; page_path: string; new_path: string | null; status: string };
+type OpRow = { id: number; change_set_id: number; kind: 'move' | 'remove'; page_path: string; new_path: string | null; status: string; summary: string | null };
 
 // A pending move that would bring a page to this path, when no page is there yet. Edits written
 // for the new path belong to the page that is moving there, so the tools edit it where it is now
@@ -436,12 +437,13 @@ export async function decideBeforeDeleting(pagePath: string): Promise<void> {
 export async function pendingOpsForPage(pagePath: string): Promise<PendingOp[]> {
   const rows = db()
     .prepare(
-      `SELECT o.*, cs.summary, cs.created_by, cs.created_at AS cs_created, cs.source_id FROM page_ops o
+      `SELECT o.*, COALESCE(o.summary, cs.summary) AS summary, cs.created_by, cs.created_at AS cs_created, cs.source_id FROM page_ops o
        JOIN change_sets cs ON cs.id = o.change_set_id WHERE o.page_path = ? AND o.status = 'pending' ORDER BY o.id`,
     )
     .all(pagePath) as (OpRow & { summary: string; created_by: string; cs_created: string; source_id: number })[];
   const out: PendingOp[] = [];
   for (const r of rows) {
+    const waitsOn = await removalWaitsOn(r);
     out.push({
       opId: r.id,
       changeSetId: r.change_set_id,
@@ -452,7 +454,9 @@ export async function pendingOpsForPage(pagePath: string): Promise<PendingOp[]> 
       createdAt: r.cs_created,
       source: getSource(r.source_id),
       stale: await staleReason(r.kind, r.page_path, r.new_path),
-      waitsOn: await removalWaitsOn(r),
+      waitsOn,
+      // Text still on its way to another page is not lost; that is decided first
+      loses: r.kind === 'remove' && !waitsOn.length ? await lostWithPage(r.page_path) : [],
     });
   }
   return out;
@@ -461,10 +465,11 @@ export async function pendingOpsForPage(pagePath: string): Promise<PendingOp[]> 
 function opMessage(r: OpRow, user: string): string {
   const cs = db().prepare('SELECT summary, source_id FROM change_sets WHERE id = ?').get(r.change_set_id) as any;
   const src = getSource(cs?.source_id ?? null);
-  return `${cs?.summary ?? (r.kind === 'move' ? 'Move page' : 'Remove page')}\n\nSource: ${sourceLabel(src)} (source #${src?.id ?? '?'})\nChange set: #${r.change_set_id}\nApproved by: ${user}`;
+  return `${r.summary ?? cs?.summary ?? (r.kind === 'move' ? 'Move page' : 'Remove page')}\n\nSource: ${sourceLabel(src)} (source #${src?.id ?? '?'})\nChange set: #${r.change_set_id}\nApproved by: ${user}`;
 }
 
-export async function decideOp(opId: number, action: 'approve' | 'reject', user: string): Promise<{ path: string | null }> {
+// A removal that takes information with it needs loseText: the reviewer saw what would be lost and wants it gone
+export async function decideOp(opId: number, action: 'approve' | 'reject', user: string, loseText = false): Promise<{ path: string | null }> {
   const d = db();
   const r = d.prepare('SELECT * FROM page_ops WHERE id = ?').get(opId) as OpRow | undefined;
   if (!r) throw new Error('Suggestion not found');
@@ -475,6 +480,8 @@ export async function decideOp(opId: number, action: 'approve' | 'reject', user:
     if (stale) throw new Error(`${stale} Reject this suggestion instead.`);
     if ((await removalWaitsOn(r)).length)
       throw new Error('Some text from this page, or for it, is still waiting in other suggestions. Approve or reject those first; the card on this page lists them.');
+    if (r.kind === 'remove' && !loseText && (await lostWithPage(r.page_path)).length)
+      throw new Error('This page says things no other page does, and they would be lost with it. Reload to see them listed, then keep the page or remove it anyway.');
   }
   // Record the decision before acting, so a failure part way cannot leave a done change without a record
   d.prepare('INSERT INTO op_decisions (op_id, action, user, at) VALUES (?, ?, ?, ?)').run(opId, action, user, now());
@@ -504,6 +511,7 @@ type ProposalRow = {
   base_content: string | null;
   replaces: string | null;
   status: string;
+  summary: string | null;
 };
 
 function loadProposal(id: number): ProposalRow {
@@ -538,7 +546,7 @@ function commitMessage(p: ProposalRow, user: string): string {
   const sources = allSourceIds(p)
     .map((id) => getSource(id))
     .map((src) => `Source: ${sourceLabel(src)} (source #${src?.id ?? '?'})`);
-  return `${cs?.summary ?? 'AI change'}\n\n${sources.join('\n') || 'Source: unknown'}\nChange set: #${p.change_set_id}\nApproved by: ${user}`;
+  return `${p.summary ?? cs?.summary ?? 'AI change'}\n\n${sources.join('\n') || 'Source: unknown'}\nChange set: #${p.change_set_id}\nApproved by: ${user}`;
 }
 
 // Which pages a decision touches, so a route can check the person may review there
@@ -634,7 +642,7 @@ export async function rejectedItems(page?: string): Promise<RejectedItem[]> {
 
   for (const r of db()
     .prepare(
-      `SELECT p.id, p.page_path, p.new_content, p.is_new, cs.summary,
+      `SELECT p.id, p.page_path, p.new_content, p.is_new, COALESCE(p.summary, cs.summary) AS summary,
         (SELECT d2.user FROM decisions d2 WHERE d2.proposal_id = p.id AND d2.action = 'reject' ORDER BY d2.at DESC LIMIT 1) AS user,
         (SELECT d3.at FROM decisions d3 WHERE d3.proposal_id = p.id AND d3.action = 'reject' ORDER BY d3.at DESC LIMIT 1) AS at
       FROM proposals p JOIN change_sets cs ON cs.id = p.change_set_id
@@ -660,7 +668,7 @@ export async function rejectedItems(page?: string): Promise<RejectedItem[]> {
 
   for (const r of db()
     .prepare(
-      `SELECT o.id, o.kind, o.page_path, o.new_path, cs.summary,
+      `SELECT o.id, o.kind, o.page_path, o.new_path, COALESCE(o.summary, cs.summary) AS summary,
         (SELECT d2.user FROM op_decisions d2 WHERE d2.op_id = o.id AND d2.action = 'reject' ORDER BY d2.at DESC LIMIT 1) AS user,
         (SELECT d3.at FROM op_decisions d3 WHERE d3.op_id = o.id AND d3.action = 'reject' ORDER BY d3.at DESC LIMIT 1) AS at
       FROM page_ops o JOIN change_sets cs ON cs.id = o.change_set_id

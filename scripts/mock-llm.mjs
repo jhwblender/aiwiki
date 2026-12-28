@@ -67,6 +67,29 @@ const SCENARIOS = [
     reply: 'I proposed moving the notes pages under help.',
   },
   {
+    // a librarian that goes after short pages: it removes one without merging it, cuts text off a page,
+    // splits off a scrap, moves a page back to where it was, and merges one page properly
+    keyword: 'librarian pass over the "gadgets" section',
+    steps: [
+      { name: 'remove_page', args: { path: 'gadgets/speaker', summary: 'Too short for a page' } },
+      { name: 'replace_in_page', args: { path: 'gadgets', old_text: 'The spare charger is in the blue tin.', new_text: 'See the pages below.', summary: 'Shorten' } },
+      { name: 'create_page', args: { path: 'gadgets/charger', content: '# Charger\n\nThe spare charger is in the blue tin.', summary: 'Give the charger a page' } },
+      { name: 'move_page', args: { path: 'gadgets/lamp', new_path: 'rooms/lamp', summary: 'Lamps belong in rooms' } },
+      { name: 'append_to_page', args: { path: 'gadgets', text: '## Microphone\n\nUSB microphone, model QX2020. Owned by Kim.', summary: 'Take in the microphone page' } },
+      { name: 'remove_page', args: { path: 'gadgets/microphone', summary: 'Merged into gadgets' } },
+    ],
+    reply: (tools) =>
+      [
+        tools.includes('Hold play and volume down to pair') && 'KEPT-SPEAKER',
+        tools.includes('The spare charger is in the blue tin') && /would lose information/.test(tools) && 'KEPT-CHARGER',
+        /too little text for a page/.test(tools) && 'NO-SCRAP',
+        /moved away from there/.test(tools) && 'NO-MOVE-BACK',
+        /Proposed removing "gadgets\/microphone"/.test(tools) && 'MERGED',
+        /people rejected this on/.test(tools) && 'NOT-ASKED-AGAIN',
+        /then brought back, so people want it/.test(tools) && 'NOT-REMOVED-AGAIN',
+      ].filter(Boolean).join(' '),
+  },
+  {
     // a librarian tidy run: merges the first duplicate pair, adds the first missing overview and fixes a broken link.
     // First in the list because the survey can mention words other scenarios listen for.
     keyword: 'librarian pass over',

@@ -51,6 +51,8 @@ export type PendingOp = {
   // A removal: pages whose waiting suggestions have to be decided first, so none of their text is lost.
   // An empty path stands for a page the viewer may not see.
   waitsOn: string[];
+  // A removal: what the page says that no other page does, and that would be lost with it
+  loses: string[];
 };
 
 export type PageSourceRef = {

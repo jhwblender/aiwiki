@@ -1014,6 +1014,34 @@ try {
   await api('POST', `/api/proposals/${merged.proposalId}/resolve`, { action: 'reject', user: 'Kim' });
   await api('POST', `/api/ops/${removal.opId}`, { action: 'reject', user: 'Kim' });
 
+  {
+  // The librarian keeps every fact and does not go back on what people decided
+  await putPage('rooms/lamp', '# Lamp\n\nThe desk lamp takes a G9 bulb.\n');
+  await api('POST', '/api/page/move', { from: 'rooms/lamp', to: 'gadgets/lamp', user: 'Kim' });
+  await putPage('gadgets', '# Gadgets\n\nSmall devices around the house.\n\nThe spare charger is in the blue tin.\n');
+  await putPage('gadgets/speaker', '# Speaker\n\nA small speaker.\n\n- Hold play and volume down to pair.\n');
+  await putPage('gadgets/microphone', '# Microphone\n\nUSB microphone, model QX2020. Owned by Kim.\n');
+  const tidyGadgets = async () => waitJob((await api('POST', '/api/librarian', { section: 'gadgets', user: 'Kim', provider: 'local' })).data.job);
+  const first = await tidyGadgets();
+  check('the librarian cannot remove, cut or split off text in a way that loses it or undoes a move', first?.detail === 'KEPT-SPEAKER KEPT-CHARGER NO-SCRAP NO-MOVE-BACK MERGED', JSON.stringify(first));
+  check('nothing refused was suggested', (await getPage('gadgets/speaker')).ops.length === 0 && (await getPage('gadgets/lamp')).ops.length === 0 && (await getPage('gadgets/charger')).pending.length === 0);
+  let mic = (await getPage('gadgets/microphone')).ops[0];
+  check('a removal says why in its own words and waits for the merge', mic?.summary === 'Merged into gadgets' && mic.waitsOn.includes('gadgets') && mic.loses.length === 0, JSON.stringify(mic));
+  await api('POST', `/api/proposals/${(await getPage('gadgets')).pending[0].proposalId}/resolve`, { action: 'reject', user: 'Kim' });
+  mic = (await getPage('gadgets/microphone')).ops[0];
+  check('without the merge, the card lists what would be lost', mic?.loses.some((t) => t.includes('QX2020')), JSON.stringify(mic));
+  const refusedLoss = await api('POST', `/api/ops/${mic.opId}`, { action: 'approve', user: 'Kim' });
+  check('and approving it unseen is refused', refusedLoss.status === 400 && /would be lost/.test(refusedLoss.data.error ?? '') && fs.existsSync(path.join(wikiDir, 'gadgets/microphone.md')), JSON.stringify(refusedLoss.data));
+  await api('POST', `/api/ops/${mic.opId}`, { action: 'reject', user: 'Kim' });
+  await api('DELETE', '/api/page?path=gadgets/speaker&user=Kim');
+  await putPage('gadgets/speaker', '# Speaker\n\nA small speaker.\n\n- Hold play and volume down to pair.\n');
+  for (const s of (await getPage('gadgets')).pending) await api('POST', `/api/proposals/${s.proposalId}/resolve`, { action: 'reject', user: 'Kim' });
+  const again = await tidyGadgets();
+  check('a rejected removal is not suggested again, nor one of a page people brought back', /NOT-ASKED-AGAIN/.test(again?.detail ?? '') && /NOT-REMOVED-AGAIN/.test(again?.detail ?? '') && !/ MERGED/.test(again?.detail ?? ''), JSON.stringify(again));
+  for (const s of (await getPage('gadgets')).pending) await api('POST', `/api/proposals/${s.proposalId}/resolve`, { action: 'approve', user: 'Kim' });
+  for (const p of ['gadgets/speaker', 'gadgets/microphone', 'gadgets/lamp', 'gadgets']) await api('DELETE', `/api/page?path=${p}&user=Kim`);
+  }
+
   // 33. The librarian's settings, its own runs over the whole wiki, and moving a folder of pages
   check('the limit per run is checked', (await api('PUT', '/api/librarian', { limit: 500 })).status === 400);
   check('the limit per run can be changed', (await api('PUT', '/api/librarian', { limit: 30 })).data.limit === 30 && (await api('GET', '/api/librarian')).data.settings.limit === 30);

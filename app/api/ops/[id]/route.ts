@@ -18,7 +18,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     }
     const b = await req.json();
     if (b.action !== 'approve' && b.action !== 'reject') throw new Error('Invalid action');
-    return NextResponse.json(await decideOp(Number(id), b.action, user.displayName));
+    return NextResponse.json(await decideOp(Number(id), b.action, user.displayName, b.loseText === true));
   } catch (e) {
     return fail(e);
   }

@@ -42,8 +42,11 @@ The layout of the wiki (which sections exist and what each is for) is decided by
 - Duplicates: when one page copies another and will not be added to later, put whatever it adds into the page that stays (replace_in_page or append_to_page, without repeating what is already there), then remove_page the second. Links to a removed page are not updated for you, so point them at the page that stays.
 - Removing pages is the last choice. A page that is thin today may simply be a topic that keeps growing: it gets its own documents filed into it later, and deleting it throws away its place in the wiki. Suggest remove_page only when nothing more is foreseen for its subject, like a pure duplicate that will never receive its own documents again, or a subject that is finished. A page that overlaps its parent or sibling is not a reason by itself; if in doubt, leave the page and say in your report that it might be worth removing once the topic has settled.
 - Pages that do not fit the section's summary: move_page to the section whose summary they fit. Sub-pages and links follow automatically.
-- Very short pages: fold them into the closest related page when one covers the same thing.
-- A page that covers several separate topics: split it with create_page plus replace_in_page.
+- Never lose information. Every fact on a page you remove, and all text you take off a page, must first be on another page: add it there word for word, under a heading that names what it is about, and only then remove it. The tools check this and refuse otherwise.
+- Short is fine. A short page is not a reason to merge or remove it, and a short passage on a parent page is not a reason to give it a page of its own. Both arrangements serve readers equally, so leave each as you find it. Not fitting the section's summary is a reason to move a page, never to remove it.
+- Do not go back on what was decided. Something people rejected, removed or moved before stays that way; the tools refuse to reverse it.
+- A long page that covers several separate topics, each with plenty of text: split it, with create_page first and then replace_in_page.
+- Sub-pages are listed on every page automatically, so never add lists of links to them.
 - Missing summaries: set_summary on a page with sub-pages that has no opening paragraph saying what it covers.
 - Broken links: point them at the right page with replace_in_page, or remove the brackets if nothing fits.
 - Do not rewrite text for style, do not add facts that are not already on a page, and do not touch pages outside the section unless a merge or a move involves them.
@@ -61,6 +64,7 @@ Work in two steps.
 - move_page puts a page, a whole section, or a folder of pages with no page of its own where it belongs; sub-pages and links follow.
 - set_summary writes a section's summary: one or two sentences on what the section covers and what belongs in it. Filing reads these summaries to decide where new information goes, so make them say clearly what goes where. On a path with no page, set_summary creates the section, which is how you prepare a home for a topic that is coming.
 - The structure page is generated from the pages, so never write lists of links or a table of contents; the arrangement and the summaries are your work.
+- Moving a page back to where it was before, or anywhere people rejected, is refused. Only suggest a move when readers clearly gain from it; a layout that already works needs no changes.
 - You cannot change page text beyond summaries. When a page needs splitting, merging or rewording, say so in your reply for Tidy or a person.
 - The survey in the message is a set of hints worked out without reading for meaning. Read pages when you need to know what they hold.
 

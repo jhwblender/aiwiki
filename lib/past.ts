@@ -3,6 +3,7 @@ import { listPages, readPage } from './wiki';
 import { segments } from './diff';
 import { rejectedItems } from './proposals';
 import { db } from './db';
+import { missingFacts } from './keep';
 
 // What the assistant can look up about the past: how a page came to read as it does, text that is no
 // longer on the wiki, and suggestions people turned down. Reading only; bringing something back is an
@@ -244,7 +245,11 @@ function share(runs: string[], within: Set<string>): number {
 }
 
 // Headings, dividers, a lone link and other scraps are not information that can be lost
-const SCRAP = (block: string) => block.trim().startsWith('#') || (block.match(/[\p{L}\p{N}]+/gu) ?? []).length < 5;
+const wordCount = (block: string) => (block.match(/[\p{L}\p{N}]+/gu) ?? []).length;
+const SHORT = 5;
+// A short list item or "name: value" line is information too, such as "Favorite color: green"
+const SCRAP = (block: string) =>
+  block.trim().startsWith('#') || (wordCount(block) < SHORT && !(/^\s*[-*]\s|:\s/.test(block) && wordCount(block) > 1 && missingFacts(block, []).length));
 
 type Lost = { at: string; page: string; text: string; how: string };
 
@@ -254,7 +259,11 @@ type Lost = { at: string; page: string; text: string; how: string };
 export async function lostText(section: string, skip: number, visible: Visible): Promise<string> {
   const inScope = (p: string) => !section || p === section || p.startsWith(section + '/');
   const now = new Set<string>();
-  for (const { path } of await listPages()) if (visible(path)) for (const r of runsOf((await readPage(path)) ?? '')) now.add(r);
+  const texts: string[] = [];
+  for (const { path } of await listPages()) if (visible(path)) texts.push((await readPage(path)) ?? '');
+  for (const t of texts) for (const r of runsOf(t)) now.add(r);
+  // Runs of four words say nothing about a shorter text, so that is looked up as a fact
+  const isOnAPage = (block: string) => (wordCount(block) < SHORT ? !missingFacts(block, texts).length : share(runsOf(block), now) >= 0.6);
   const { all, places } = await touches();
   const readable = all.filter((t) => !t.relinked && (t.kind === 'edited' || t.kind === 'removed') && t.paths.every(visible) && t.paths.some(inScope));
   const lost: Lost[] = [];
@@ -268,7 +277,7 @@ export async function lostText(section: string, skip: number, visible: Visible):
         const key = runs.join('|');
         if (SCRAP(block) || seen.has(key)) continue;
         seen.add(key); // newest first, so a paragraph removed more than once is told once, at its last removal
-        if (share(runs, now) >= 0.6) kept++;
+        if (isOnAPage(block)) kept++;
         else if (h.added.some((a) => wordsKept(block, a) >= 0.6)) updated++;
         else {
           const at = t.paths[t.paths.length - 1];
@@ -283,7 +292,7 @@ export async function lostText(section: string, skip: number, visible: Visible):
   }
   const turnedDown: Lost[] = [];
   for (const r of (await rejections(places)).filter((r) => r.paths.every(visible) && r.paths.some(inScope))) {
-    const missing = r.hunks.flatMap((h) => h.added).filter((b) => !SCRAP(b) && share(runsOf(b), now) < 0.6);
+    const missing = r.hunks.flatMap((h) => h.added).filter((b) => !SCRAP(b) && !isOnAPage(b));
     if (missing.length) turnedDown.push({ at: r.at, page: `"${r.path}"`, text: missing.join(' / '), how: describeRejected(r).replace(/^\S+ /, '') });
   }
   const where = section ? ` in "${section}"` : '';
