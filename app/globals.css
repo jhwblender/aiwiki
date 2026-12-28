@@ -560,3 +560,11 @@ fieldset.visibility legend { font-size: 13px; font-weight: 500; padding: 0; marg
   .token-table td { padding: 0; border: none; }
   .token-table .token-options { flex-basis: 100%; order: 3; }
 }
+
+/* The small chat about one suggestion, inside its card */
+.suggestion-chat { border-top: 1px solid var(--rule); padding: 10px 12px; font-family: var(--font-ui); display: flex; flex-direction: column; gap: 10px; }
+.suggestion-chat-log { display: flex; flex-direction: column; gap: 8px; max-height: min(50vh, 380px); overflow-y: auto; }
+.suggestion-chat-input { display: flex; flex-direction: column; gap: 6px; }
+.suggestion-chat-input textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; resize: vertical; max-height: 40vh; }
+.suggestion-chat-input .actions { justify-content: flex-end; }
+.review:has(.suggestion-chat) { position: static; }

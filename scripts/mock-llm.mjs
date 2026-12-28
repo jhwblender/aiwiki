@@ -67,6 +67,31 @@ const SCENARIOS = [
     reply: 'I proposed moving the notes pages under help.',
   },
   {
+    keyword: 'the paint goes on a shelf',
+    steps: [{ name: 'append_to_page', args: { path: 'garage', text: 'Paint is on shelf 3.', summary: 'Say where the paint is' } }],
+    reply: 'I proposed adding where the paint is.',
+  },
+  {
+    // in the chat about that suggestion: read it as suggested, revise it, and try to change another page
+    keyword: 'make that shelf four',
+    steps: [
+      { name: 'read_page', args: { path: 'garage' } },
+      { name: 'replace_in_page', args: { path: 'garage', old_text: 'Paint is on shelf 3.', new_text: 'Paint is on shelf 4.', summary: 'Paint is on shelf 4' } },
+      { name: 'append_to_page', args: { path: 'attic', text: 'Paint is not here.', summary: 'Stray change' } },
+    ],
+    reply: (tools) => (tools.includes('Paint is on shelf 3.') && tools.includes('only about the suggestion on "garage"') ? 'REVISED-ONLY-THIS' : 'REVISED-MORE'),
+  },
+  {
+    keyword: 'the garage page can go',
+    steps: [{ name: 'remove_page', args: { path: 'garage', summary: 'No longer needed' } }],
+    reply: (tools) => (tools.includes('would be lost with it') ? 'WARNED-OF-LOSS' : 'NO-WARNING'),
+  },
+  {
+    keyword: 'put it under the shed instead',
+    steps: [{ name: 'move_page', args: { path: 'garage', new_path: 'shed/garage', summary: 'Keep it, under the shed' } }],
+    reply: 'It is now suggested to move under the shed instead.',
+  },
+  {
     // a librarian that goes after short pages: it removes one without merging it, cuts text off a page,
     // splits off a scrap, moves a page back to where it was, and merges one page properly
     keyword: 'librarian pass over the "gadgets" section',

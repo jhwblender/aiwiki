@@ -213,6 +213,7 @@ function migrate(d: Database.Database) {
   if (!cols.some((c) => c.name === 'summary')) d.exec('ALTER TABLE proposals ADD COLUMN summary TEXT');
   const opCols = d.prepare('PRAGMA table_info(page_ops)').all() as { name: string }[];
   if (!opCols.some((c) => c.name === 'summary')) d.exec('ALTER TABLE page_ops ADD COLUMN summary TEXT');
+  if (!opCols.some((c) => c.name === 'superseded_by')) d.exec('ALTER TABLE page_ops ADD COLUMN superseded_by INTEGER');
   const csCols = d.prepare('PRAGMA table_info(change_sets)').all() as { name: string }[];
   if (!csCols.some((c) => c.name === 'chat_id')) d.exec('ALTER TABLE change_sets ADD COLUMN chat_id TEXT');
   const jobCols = d.prepare('PRAGMA table_info(ingest_jobs)').all() as { name: string }[];

@@ -19,6 +19,7 @@ export type SourceInfo = {
 
 export type PendingSet = {
   proposalId: number;
+  chatKey: string; // names the chat about this suggestion; the same through its revisions
   changeSetId: number;
   summary: string;
   createdBy: string;
@@ -39,6 +40,7 @@ export type PendingSet = {
 // A suggested move or removal of a whole page, reviewed on that page
 export type PendingOp = {
   opId: number;
+  chatKey: string;
   changeSetId: number;
   kind: 'move' | 'remove';
   newPath: string | null;

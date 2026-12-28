@@ -11,6 +11,7 @@ import PageHistory from './PageHistory';
 import AccessDialog from './AccessDialog';
 import { usePages } from './WikiContext';
 import { joinSummary, splitSummary } from '@/lib/summary';
+import SuggestionChat from './SuggestionChat';
 import SourceChip from './SourceChip';
 import { useSearchWords } from './searchMarks';
 import { markTableRows, markWords, rehypeMarks } from './wordMarks';
@@ -52,8 +53,19 @@ function tabLabel(p: PendingSet, all: PendingSet[]): string {
   return `${short(p.summary, 24)} (${short(from ?? '', 20)})`;
 }
 
+// The chat about a suggestion: its button beside Approve and Reject, and the chat itself while open
+type ChatSlot = { open: boolean; toggle: () => void; panel: React.ReactNode };
+
+function ChatButton({ chat, small }: { chat: ChatSlot; small?: boolean }) {
+  return (
+    <button className={'btn' + (small ? ' small' : '')} aria-expanded={chat.open} title="Ask about this suggestion or have it changed" onClick={chat.toggle}>
+      Chat
+    </button>
+  );
+}
+
 // A suggestion to move or remove the whole page
-function OpCard({ op, path, busy, canDecide, decide }: { op: PendingOp; path: string; busy: boolean; canDecide: boolean; decide: (action: 'approve' | 'reject') => void }) {
+function OpCard({ op, path, busy, canDecide, decide, chat }: { chat: ChatSlot; op: PendingOp; path: string; busy: boolean; canDecide: boolean; decide: (action: 'approve' | 'reject') => void }) {
   const removal = op.kind !== 'move';
   return (
     <div className={'review op-card' + (removal ? ' danger' : '') + (op.stale ? ' conflict' : '')}>
@@ -110,8 +122,10 @@ function OpCard({ op, path, busy, canDecide, decide }: { op: PendingOp; path: st
           <button className="btn reject" disabled={busy} onClick={() => decide('reject')}>
             Reject
           </button>
+          <ChatButton chat={chat} />
         </div>}
       </div>
+      {chat.panel}
     </div>
   );
 }
@@ -122,7 +136,9 @@ function Hunk({
   busy,
   showActions,
   decide,
+  chat,
 }: {
+  chat: ChatSlot;
   seg: Extract<Segment, { type: 'change' }>;
   set: PendingSet;
   busy: boolean;
@@ -149,6 +165,7 @@ function Hunk({
             <button className="btn reject small" disabled={busy} onClick={() => decide('reject')}>
               {seg.newer ? 'Keep the page' : 'Reject'}
             </button>
+            <ChatButton chat={chat} small />
           </span>
         )}
       </header>
@@ -163,6 +180,7 @@ function Hunk({
           <Md rehypePlugins={text.marked ? insMarks : undefined}>{text.added}</Md>
         </div>
       )}
+      {chat.panel}
     </section>
   );
 }
@@ -251,6 +269,10 @@ export default function PageView({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [managingAccess, setManagingAccess] = useState(false);
+  // The suggestion being chatted about, and which of its changes the chat was opened on (null: all of it)
+  const [chatOn, setChatOn] = useState<{ key: string; hunk: number | null } | null>(null);
+  const chatKey = useRef<string | null>(null);
+  chatKey.current = chatOn?.key ?? null;
 
   const load = useCallback(async () => {
     const r = await fetch('/api/page?path=' + encodeURIComponent(path), { cache: 'no-store' });
@@ -261,12 +283,15 @@ export default function PageView({
     }
     setError('');
     setData(d);
-    setSetIdx((i) => Math.min(i, Math.max(0, d.pending.length - 1)));
+    // A suggestion revised in its chat may have changed places among the tabs; stay on it
+    const chatting = (d as PageData).pending.findIndex((p) => p.chatKey === chatKey.current);
+    setSetIdx((i) => (chatting >= 0 ? chatting : Math.min(i, Math.max(0, d.pending.length - 1))));
   }, [path]);
 
   useEffect(() => {
     setEditing(false);
     setSetIdx(0);
+    setChatOn(null);
     setData(null);
   }, [path]);
 
@@ -385,6 +410,19 @@ export default function PageView({
   const canApprove = ['approve', 'manage'].includes(data.access.level);
   const canManage = data.access.level === 'manage';
   const suggestOnly = data.access.level === 'suggest';
+  const chatFor = (key: string, kind: 'edit' | 'op', id: number, hunk: number | null, open: boolean): ChatSlot => ({
+    open,
+    toggle: () => setChatOn(open ? null : { key, hunk }),
+    panel: open ? (
+      <SuggestionChat
+        key={key}
+        chatKey={key}
+        about={{ kind, id, ...(hunk === null ? {} : { hunk }) }}
+        onChanged={() => (void load(), onChanged())}
+        onClose={() => setChatOn(null)}
+      />
+    ) : null,
+  });
   const showEdit = (data.exists && canEdit) || (suggestOnly && (data.exists || data.mySuggestion !== null));
   const set = data.pending[setIdx];
   const changeCount = set ? set.segments.filter((s) => s.type === 'change').length : 0;
@@ -392,6 +430,11 @@ export default function PageView({
   const newerCount = set ? set.segments.filter((s) => s.type === 'change' && s.newer).length : 0;
   const readyCount = changeCount - newerCount;
   const firstIdx = set?.waitsFor ? data.pending.findIndex((p) => p.proposalId === set.waitsFor!.proposalId) : -1;
+  // A chat opened on one change stays there while that change does, and otherwise moves up to the card
+  const hunkActions = !!set && canApprove && !set.waitsFor;
+  const chatHunk =
+    set && chatOn?.key === set.chatKey && hunkActions && set.segments.some((s) => s.type === 'change' && s.index === chatOn.hunk && (changeCount > 1 || !!s.newer)) ? chatOn.hunk : null;
+  const setChat = set ? chatFor(set.chatKey, 'edit', set.proposalId, null, chatOn?.key === set.chatKey && chatHunk === null) : null;
   const pendingNew = !data.exists && data.pending.length > 0;
   // Approve all covers a suggested move of this page too: the edits go in first and move with it
   // (when several moves are suggested, the latest; the others stay to decide on the page's new place)
@@ -608,6 +651,7 @@ export default function PageView({
               op={op}
               path={data.path}
               busy={busy}
+              chat={chatFor(op.chatKey, 'op', op.opId, null, chatOn?.key === op.chatKey)}
               decide={(action) =>
                 guarded(async () => {
                   const d = await post(`/api/ops/${op.opId}`, { action, user, loseText: op.loses.length > 0 });
@@ -622,7 +666,7 @@ export default function PageView({
               {data.pending.length > 1 && (
                 <div className="tabs" role="tablist">
                   {data.pending.map((p, i) => (
-                    <button key={p.proposalId} role="tab" aria-selected={i === setIdx} className={'tab' + (i === setIdx ? ' on' : '')} onClick={() => setSetIdx(i)}>
+                    <button key={p.proposalId} role="tab" aria-selected={i === setIdx} className={'tab' + (i === setIdx ? ' on' : '')} onClick={() => (setSetIdx(i), setChatOn(null))}>
                       {tabLabel(p, data.pending)}
                     </button>
                   ))}
@@ -648,7 +692,7 @@ export default function PageView({
                 </div>
                 {canApprove && <div className="actions">
                   {set.waitsFor && firstIdx >= 0 && (
-                    <button className="btn primary" onClick={() => setSetIdx(firstIdx)}>
+                    <button className="btn primary" onClick={() => (setSetIdx(firstIdx), setChatOn(null))}>
                       Go to the first one
                     </button>
                   )}
@@ -660,8 +704,10 @@ export default function PageView({
                   <button className="btn reject" disabled={busy} onClick={() => resolveAll('reject')}>
                     {changeCount > 1 ? 'Reject all' : 'Reject'}
                   </button>
+                  {setChat && <ChatButton chat={setChat} />}
                 </div>}
               </div>
+              {setChat?.panel}
             </div>
           )}
 
@@ -676,7 +722,8 @@ export default function PageView({
                     seg={s}
                     set={set}
                     busy={busy}
-                    showActions={canApprove && !set.waitsFor && (changeCount > 1 || !!s.newer)}
+                    chat={chatFor(set.chatKey, 'edit', set.proposalId, s.index, chatHunk === s.index)}
+                    showActions={hunkActions && (changeCount > 1 || !!s.newer)}
                     decide={(action) => guarded(() => post(`/api/proposals/${set.proposalId}/hunk`, { hunk: s.index, fp: s.fp, action, user }))}
                   />
                 ),

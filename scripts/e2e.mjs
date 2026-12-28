@@ -1042,6 +1042,34 @@ try {
   for (const p of ['gadgets/speaker', 'gadgets/microphone', 'gadgets/lamp', 'gadgets']) await api('DELETE', `/api/page?path=${p}&user=Kim`);
   }
 
+  // A chat about one suggestion revises that suggestion and nothing else
+  {
+    await putPage('garage', '# Garage\n\nWhat is kept in the garage.\n\nThe ladder hangs on the left wall.\n');
+    await putPage('attic', '# Attic\n\nWhat is kept in the attic.\n');
+    await chat('The paint goes on a shelf', 'Alex', 'local', 'e2e-paint-chat');
+    const before = (await getPage('garage')).pending[0];
+    const ask = (text, about, user = 'Kim', chatId = 'e2e-about-chat') =>
+      api('POST', '/api/chat', { messages: [{ role: 'user', content: text }], provider: 'local', user, chatId, about });
+    const revised = await ask('Make that shelf four', { kind: 'edit', id: before.proposalId, hunk: 0 });
+    const after = (await getPage('garage')).pending;
+    const added = after[0] ? changes(after[0]).flatMap((c) => c.added).join(' ') : '';
+    check('a chat about a suggestion revises it in place', revised.data.reply === 'REVISED-ONLY-THIS' && after.length === 1 && added.includes('shelf 4') && !added.includes('shelf 3'), JSON.stringify({ r: revised.data, after }));
+    check('the chat keeps its place through the revision', after[0]?.chatKey === before.chatKey && after[0].proposalId !== before.proposalId && after[0].earlierSources.length === 1);
+    check('it leaves other pages alone and publishes nothing', (await getPage('attic')).pending.length === 0 && !pageFile('garage').includes('Paint'));
+    const older = await ask('Make that shelf four', { kind: 'edit', id: before.proposalId }, 'Kim', 'e2e-about-late');
+    check('an older copy of the suggestion still finds the current one', older.status === 200 && !older.data.error && (await getPage('garage')).pending.length === 1, JSON.stringify(older.data));
+    for (const s of (await getPage('garage')).pending) await api('POST', `/api/proposals/${s.proposalId}/resolve`, { action: 'approve', user: 'Kim' });
+    check('a decided suggestion has nothing left to chat about', (await ask('Make that shelf four', { kind: 'edit', id: before.proposalId })).status === 409);
+    const gone = await chat('The garage page can go', 'Alex', 'local', 'e2e-garage-go');
+    const removalOp = (await getPage('garage')).ops[0];
+    check('asking to remove a page says what would be lost', gone.reply === 'WARNED-OF-LOSS' && removalOp?.loses.some((t) => t.includes('ladder')), JSON.stringify({ gone, removalOp }));
+    await ask('Put it under the shed instead', { kind: 'op', id: removalOp.opId }, 'Kim', 'e2e-about-op');
+    const opsNow = (await getPage('garage')).ops;
+    check('a chat can turn a removal into a move', opsNow.length === 1 && opsNow[0].kind === 'move' && opsNow[0].newPath === 'shed/garage' && opsNow[0].chatKey === removalOp.chatKey, JSON.stringify(opsNow));
+    await api('POST', `/api/ops/${opsNow[0].opId}`, { action: 'reject', user: 'Kim' });
+    for (const p of ['garage', 'attic']) await api('DELETE', `/api/page?path=${p}&user=Kim`);
+  }
+
   // 33. The librarian's settings, its own runs over the whole wiki, and moving a folder of pages
   check('the limit per run is checked', (await api('PUT', '/api/librarian', { limit: 500 })).status === 400);
   check('the limit per run can be changed', (await api('PUT', '/api/librarian', { limit: 30 })).data.limit === 30 && (await api('GET', '/api/librarian')).data.settings.limit === 30);
@@ -1783,6 +1811,7 @@ try {
   await api('PUT', '/api/page', { path: 'team/guide', content: guide.mySuggestion + '\n\nThird part.\n' });
   guide = (await api('GET', '/api/page?path=team/guide')).data;
   check('a later save replaces their waiting suggestion', guide.pending.length === 1 && guide.mySuggestion.includes('Second part') && guide.mySuggestion.includes('Third part'), JSON.stringify(guide.pending));
+  check('Can suggest cannot open a chat on a suggestion', (await api('POST', '/api/chat', { messages: [{ role: 'user', content: 'Make that shelf four' }], about: { kind: 'edit', id: guide.pending[0].proposalId } })).status === 403);
   check('Can suggest cannot approve', (await api('POST', `/api/proposals/${guide.pending[0].proposalId}/resolve`, { action: 'approve' })).status === 403);
   check('Can suggest cannot delete', (await api('DELETE', '/api/page?path=team/guide')).status === 403);
   check('Can suggest cannot move', (await api('POST', '/api/page/move', { from: 'team/guide', to: 'team/other' })).status === 403);
