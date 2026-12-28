@@ -238,6 +238,7 @@ export async function pendingForPage(pagePath: string): Promise<PendingSet[]> {
     earlier.push({ proposalId: r.proposal_id, summary: r.summary, content: p.new_content });
     out.push({
       proposalId: r.proposal_id,
+      chatKey: `edit-${rootOf('proposals', r.proposal_id)}`,
       changeSetId: r.change_set_id,
       summary: r.summary,
       createdBy: r.created_by,
@@ -357,9 +358,39 @@ export function chatPendingOp(chatId: string, user: string, pagePath: string, ex
   return row?.id ?? null;
 }
 
-export function supersedeOp(opId: number) {
+export function supersedeOp(opId: number, by: number) {
   changed();
-  db().prepare("UPDATE page_ops SET status = 'superseded' WHERE id = ? AND status = 'pending'").run(opId);
+  db().prepare("UPDATE page_ops SET status = 'superseded', superseded_by = ? WHERE id = ? AND status = 'pending'").run(by, opId);
+}
+
+// The suggestion that stands now in place of this one: itself, or the last to replace it. Null once decided.
+function headOf(table: 'proposals' | 'page_ops', id: number): { id: number; path: string } | null {
+  for (let next: number | null = id, hops = 0; next !== null && hops < 200; hops++) {
+    const r = db().prepare(`SELECT id, page_path, status, superseded_by FROM ${table} WHERE id = ?`).get(next) as
+      | { id: number; page_path: string; status: string; superseded_by: number | null }
+      | undefined;
+    if (r?.status === 'pending') return { id: r.id, path: r.page_path };
+    next = r?.superseded_by ?? null;
+  }
+  return null;
+}
+export const proposalHead = (id: number) => headOf('proposals', id);
+export const opHead = (id: number) => headOf('page_ops', id);
+
+// The first suggestion this one goes back to, so a chat about it keeps its place through revisions
+function rootOf(table: 'proposals' | 'page_ops', id: number): number {
+  const r = db()
+    .prepare(`WITH RECURSIVE before(id) AS (SELECT ? UNION SELECT t.id FROM ${table} t JOIN before ON t.superseded_by = before.id) SELECT MIN(id) AS id FROM before`)
+    .get(id) as { id: number };
+  return r.id;
+}
+
+// A waiting edit's text, brought up to date with the live page
+export async function pendingText(proposalId: number): Promise<{ proposalId: number; content: string; isNew: boolean } | null> {
+  const row = db().prepare("SELECT * FROM proposals WHERE id = ? AND status = 'pending'").get(proposalId) as (Suggested & { page_path: string }) | undefined;
+  if (!row) return null;
+  const live = await readPage(row.page_path);
+  return { proposalId, content: current(row, live), isNew: live === null };
 }
 
 async function staleReason(kind: string, pagePath: string, newPath: string | null): Promise<string | null> {
@@ -446,6 +477,7 @@ export async function pendingOpsForPage(pagePath: string): Promise<PendingOp[]> 
     const waitsOn = await removalWaitsOn(r);
     out.push({
       opId: r.id,
+      chatKey: `op-${rootOf('page_ops', r.id)}`,
       changeSetId: r.change_set_id,
       kind: r.kind,
       newPath: r.new_path,

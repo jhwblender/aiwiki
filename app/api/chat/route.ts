@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { runAgent } from '@/lib/ai/agent';
-import { requireUser, isResponse } from '@/lib/api';
+import { accessFor } from '@/lib/access';
+import { denied, requireUser, isResponse } from '@/lib/api';
+import { opPages, proposalPage } from '@/lib/proposals';
+import { aboutSuggestion, type AboutSuggestion } from '@/lib/suggestionChat';
 import { beginChat, endChat } from '@/lib/queue';
 import { runStream, startRun } from '@/lib/runs';
 import type { ChatMsg } from '@/lib/types';
@@ -27,6 +30,21 @@ export async function POST(req: NextRequest) {
   if (!history.length || history[history.length - 1].role !== 'user') {
     return NextResponse.json({ reply: '', trace: [], proposed: [], error: 'Send a message first.' }, { status: 400 });
   }
+  // A chat about one suggestion: for people who may decide on it, since its answers can replace it
+  let about: AboutSuggestion | undefined;
+  if (body.about) {
+    const kind = body.about.kind === 'op' ? 'op' : 'edit';
+    const id = Number(body.about.id);
+    const pages = Number.isInteger(id) ? (kind === 'op' ? opPages(id) : [proposalPage(id)].filter((p): p is string => !!p)) : [];
+    const access = accessFor(chatter);
+    const found = pages.length ? await aboutSuggestion(kind, id, Number.isInteger(body.about.hunk) ? body.about.hunk : undefined) : null;
+    for (const p of [...pages, ...(found ? [found.path] : [])]) {
+      const no = denied(access, p, 'approve');
+      if (no) return no;
+    }
+    if (!found) return NextResponse.json({ reply: '', trace: [], proposed: [], error: 'This suggestion has already been decided, so there is nothing left to change here.' }, { status: 409 });
+    about = found;
+  }
   const run = (onProgress?: (text: string) => void, signal?: AbortSignal) =>
     runAgent({
       history,
@@ -34,7 +52,8 @@ export async function POST(req: NextRequest) {
       user: chatter.displayName,
       username: chatter.name,
       speaker: chatter.displayName,
-      currentPath: typeof body.currentPath === 'string' ? body.currentPath : undefined,
+      about,
+      currentPath: about ? about.path : typeof body.currentPath === 'string' ? body.currentPath : undefined,
       attachments: Array.isArray(body.attachments)
         ? body.attachments.map(Number).filter((n: number) => Number.isInteger(n) && n > 0).slice(0, 10)
         : undefined,

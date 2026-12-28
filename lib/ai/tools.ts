@@ -1,7 +1,8 @@
 import { listFacts, missingFacts, settledAgainst } from '../keep';
 import { listPages, normalizePath, planMove, readPage, searchPages } from '../wiki';
-import { linkExtraSource, pendingMoveInto, chatPending, chatPendingOp, pendingOpsForPage, stageOp, supersedeOp, createChangeSet, createSource, pendingCounts, pendingForPage, stageContent, stagedContent, supersede } from '../proposals';
+import { linkExtraSource, pendingMoveInto, chatPending, chatPendingOp, pendingOpsForPage, stageOp, supersedeOp, pendingText, createChangeSet, createSource, pendingCounts, pendingForPage, stageContent, stagedContent, supersede } from '../proposals';
 import type { PendingSet } from '../types';
+import type { About } from '../suggestionChat';
 import { toBlocks } from '../diff';
 import { documentInfo, findDocumentByName, readDocumentPart, searchDocuments } from '../docsearch';
 import { db } from '../db';
@@ -227,6 +228,7 @@ export type ToolContext = {
   note: string; // the user message that triggered this run
   chatId?: string; // the chat conversation, so a follow-up message can revise its earlier suggestion
   changeSetId: number | null;
+  about?: About; // a chat about one suggestion: only that suggestion is worked on, and changes replace it
   reason?: string; // why the change being made now is suggested, shown to the reviewer
   removing?: Set<string>; // pages this run suggests removing
   proposed: Map<string, boolean>; // path -> isNew
@@ -289,6 +291,32 @@ async function ensureChangeSet(ctx: ToolContext, summary: string): Promise<numbe
   return ctx.changeSetId;
 }
 
+// The suggested edit this chat is about, whoever made it, until this run has revised it
+async function discussedText(ctx: ToolContext, p: string) {
+  return ctx.about?.kind === 'edit' && ctx.about.path === p && !ctx.revising.has(p) ? pendingText(ctx.about.id) : null;
+}
+
+// What a chat about one suggestion may use. An edit is revised on its own page; for a move or a removal
+// the page's text may also be added elsewhere first.
+const LOOKUP = ['search_pages', 'list_pages', 'read_page', 'page_history', 'search_documents', 'read_document', 'current_time'];
+const TEXT_EDITS = ['replace_in_page', 'append_to_page', 'set_summary', 'calendar_add', 'calendar_remove', 'move_page'];
+export const aboutTools = (about: About) =>
+  new Set(about.kind === 'edit' ? [...LOOKUP, ...TEXT_EDITS] : [...LOOKUP, 'move_page', 'remove_page', 'append_to_page', 'replace_in_page', 'create_page']);
+
+async function outsideAbout(name: string, args: Record<string, any>, about: About): Promise<string | null> {
+  if (!aboutTools(about).has(name)) return `Error: ${name} is not available in this chat, which is only about one suggestion. The person can ask for anything else in the main assistant.`;
+  if (LOOKUP.includes(name) || args.path === undefined) return null;
+  let own = false;
+  try {
+    own = normalizePath(String(args.path)) === about.path;
+  } catch {}
+  if (!own && (about.kind === 'edit' || name === 'move_page' || name === 'remove_page'))
+    return `Error: this chat is only about the suggestion on "${about.path}". Nothing was staged. The person can ask for changes to other pages in the main assistant.`;
+  if (about.kind === 'edit' && name === 'move_page' && (await readPage(about.path)) !== null)
+    return 'Error: this chat is about a change to the text of the page, not where it is. Nothing was staged. The person can ask the main assistant to move it.';
+  return null;
+}
+
 // The text the assistant edits: what it already staged this run, else this chat's own pending
 // suggestion, else the approved page.
 async function working(ctx: ToolContext, p: string): Promise<{ content: string; exists: boolean; revising: number | null }> {
@@ -296,6 +324,8 @@ async function working(ctx: ToolContext, p: string): Promise<{ content: string; 
     const staged = stagedContent(ctx.changeSetId, p);
     if (staged !== null) return { content: staged, exists: true, revising: ctx.revising.get(p) ?? null };
   }
+  const discussed = await discussedText(ctx, p);
+  if (discussed) return { content: discussed.content, exists: true, revising: discussed.proposalId };
   if (ctx.chatId) {
     const earlier = await chatPending(ctx.chatId, ctx.user, p, ctx.changeSetId);
     if (earlier) return { content: earlier.content, exists: true, revising: earlier.proposalId };
@@ -319,7 +349,7 @@ async function stage(ctx: ToolContext, csId: number, p: string, content: string,
 // A page that so far only exists as a suggestion: this chat's own is re-suggested at the new path;
 // someone else's cannot be changed until a reviewer decides on it
 async function moveSuggestedPage(ctx: ToolContext, p: string, to: string, summary: string): Promise<string> {
-  const own = ctx.chatId ? await chatPending(ctx.chatId, ctx.user, p, ctx.changeSetId) : null;
+  const own = (await discussedText(ctx, p)) ?? (ctx.chatId ? await chatPending(ctx.chatId, ctx.user, p, ctx.changeSetId) : null);
   const staged = ctx.changeSetId ? stagedContent(ctx.changeSetId, p) : null;
   const content = staged ?? (own?.isNew ? own.content : null);
   if (content === null) {
@@ -344,6 +374,14 @@ async function moveSuggestedPage(ctx: ToolContext, p: string, to: string, summar
   }
   ctx.proposed.delete(p);
   return `Moved your suggested new page from "${p}" to "${to}". It is still a suggestion waiting for review.`;
+}
+
+// A new move or removal takes the place of the one this chat is about, or made earlier
+function replaceOp(ctx: ToolContext, p: string, csId: number, opId: number) {
+  const earlier = ctx.about?.kind === 'op' && ctx.about.path === p ? ctx.about.id : ctx.chatId ? chatPendingOp(ctx.chatId, ctx.user, p, csId) : null;
+  if (!earlier || earlier === opId) return;
+  supersedeOp(earlier, opId);
+  if (ctx.about?.kind === 'op') ctx.about = { ...ctx.about, id: opId };
 }
 
 // Every other page as it would read with this run's suggestions, without the pages it wants removed
@@ -524,6 +562,10 @@ async function runToolAt(name: string, args: Record<string, any>, ctx: ToolConte
   if (absent) return absent;
   const writes = ['replace_in_page', 'append_to_page', 'create_page', 'move_page', 'remove_page', 'set_summary'].includes(name);
   if (ctx.readOnly && !READ_TOOLS.has(name)) return `Error: ${name} is not available here; this conversation can only read the wiki.`;
+  if (ctx.about) {
+    const outside = await outsideAbout(name, args, ctx.about);
+    if (outside) return outside;
+  }
   if (ctx.librarian?.organise && !ORGANISE_TOOLS.has(name)) {
     return (
       `Error: organising only arranges pages and writes summaries, so ${name} is not available here. ` +
@@ -843,11 +885,7 @@ async function runToolAt(name: string, args: Record<string, any>, ctx: ToolConte
           if (why) return SETTLED(why);
         }
         const csId = await ensureChangeSet(ctx, String(args.summary ?? 'Move page'));
-        if (ctx.chatId) {
-          const earlier = chatPendingOp(ctx.chatId, ctx.user, p, csId);
-          if (earlier) supersedeOp(earlier);
-        }
-        stageOp(csId, 'move', p, to, ctx.reason);
+        replaceOp(ctx, p, csId, stageOp(csId, 'move', p, to, ctx.reason));
         ctx.proposed.set(p, false);
         return `Proposed moving "${p}" to "${to}". It is pending human review; until then keep using "${p}" for this page and any edits to it.`;
       }
@@ -864,11 +902,7 @@ async function runToolAt(name: string, args: Record<string, any>, ctx: ToolConte
         if (away) return away;
         const lost = missingFacts(text, await otherPages(ctx, p));
         const csId = await ensureChangeSet(ctx, String(args.summary ?? 'Remove page'));
-        if (ctx.chatId) {
-          const earlier = chatPendingOp(ctx.chatId, ctx.user, p, csId);
-          if (earlier) supersedeOp(earlier);
-        }
-        stageOp(csId, 'remove', p, null, ctx.reason);
+        replaceOp(ctx, p, csId, stageOp(csId, 'remove', p, null, ctx.reason));
         ctx.proposed.set(p, false);
         (ctx.removing ??= new Set()).add(p);
         return (
