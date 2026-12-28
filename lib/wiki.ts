@@ -283,11 +283,12 @@ export async function deletePage(p: string, author: string, message = `Delete ${
   changed();
 }
 
-// When anything in a section (a page, or pages under it) last changed, or anything at all; ms, 0 if never
+// When anything in a section (a page, or pages under it) last changed, or anything at all; ms, 0 if never.
+// Approved suggestions of the librarian do not count: its own work is no reason for it to look again.
 export async function lastChanged(section?: string): Promise<number> {
   await ensureInit();
   const paths = section ? ['--', `${section}.md`, `${section}/`] : [];
-  const out = await serial(() => git.raw(['log', '-1', '--format=%ct', ...paths]));
+  const out = await serial(() => git.raw(['log', '-1', '--format=%ct', '--invert-grep', '--grep=^Source: librarian', ...paths]));
   return (Number(out.trim()) || 0) * 1000;
 }
 

@@ -283,7 +283,7 @@ function folderOrigins(): Map<string, Set<string>> {
 function pendingOpsIn(section: string): { kind: string; path: string; newPath: string | null; summary: string }[] {
   const rows = db()
     .prepare(
-      `SELECT o.kind, o.page_path AS path, o.new_path AS newPath, cs.summary FROM page_ops o
+      `SELECT o.kind, o.page_path AS path, o.new_path AS newPath, COALESCE(o.summary, cs.summary) AS summary FROM page_ops o
        JOIN change_sets cs ON cs.id = o.change_set_id WHERE o.status = 'pending' ORDER BY o.id`,
     )
     .all() as { kind: string; path: string; newPath: string | null; summary: string }[];
@@ -481,10 +481,11 @@ export async function surveySection(sectionInput: string, visible?: Visible): Pr
     findings += Math.min(overview.length, 8);
   }
 
-  // Pages with hardly anything on them, often a stub left by filing that belongs inside a neighbour
-  const stubs = mine.filter((p) => p.path !== section && bodyChars(p.content) < 160 && !mine.some((q) => parentOf(q.path) === p.path));
+  // Pages with nothing on them. A short page is not a fault: folding short pages into a parent only
+  // for a later run to split them out again is how information gets lost.
+  const stubs = mine.filter((p) => p.path !== section && bodyChars(p.content) < 20 && !mine.some((q) => parentOf(q.path) === p.path));
   if (stubs.length) {
-    lines.push('', 'Very short pages (consider merging each into the closest related page, if one covers the same thing):');
+    lines.push('', 'Empty pages (nothing on them besides headings):');
     for (const p of stubs.slice(0, 6)) lines.push(`- ${p.path} (${bodyChars(p.content)} chars of text)`);
     findings += Math.min(stubs.length, 6);
   }
@@ -640,7 +641,7 @@ export function tidyInstruction(section: string, limit: number, survey: string):
   }
   return (
     `Librarian pass over the "${section}" section of the wiki. You can suggest changes to up to ${limit} pages in this run; work through what helps readers most first. ` +
-    'Read every page you change, and both pages before a merge. Leave alone anything that is already tidy, and say so.\n\n' +
+    'Read every page you change, and both pages before a merge. Leave alone anything that is already tidy, and say so. A page is not a fault for being short, and suggesting nothing is a good result.\n\n' +
     `<<<Survey>>>\n${survey}\n<<<End of survey>>>`
   );
 }

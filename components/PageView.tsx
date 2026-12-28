@@ -83,6 +83,17 @@ function OpCard({ op, path, busy, canDecide, decide }: { op: PendingOp; path: st
               .
             </div>
           )}
+          {!op.stale && op.loses.length > 0 && (
+            <div className="small-text op-loses">
+              <strong>Not found on any other page,</strong> so it would be lost:
+              <ul>
+                {op.loses.slice(0, 12).map((t) => (
+                  <li key={t}>{t}</li>
+                ))}
+              </ul>
+              {op.loses.length > 12 && <>and {op.loses.length - 12} more.</>}
+            </div>
+          )}
         </div>
         {canDecide && <div className="actions">
           {!op.stale && !op.waitsOn.length && (
@@ -90,10 +101,10 @@ function OpCard({ op, path, busy, canDecide, decide }: { op: PendingOp; path: st
               className="btn approve"
               disabled={busy}
               onClick={() => {
-                if (!removal || window.confirm('Remove this page from the wiki? If it was a mistake, the page can be brought back from this page\u2019s approval history.')) decide('approve');
+                if (!removal || window.confirm((op.loses.length ? 'This page says things no other page does, and they would be lost. ' : '') + 'Remove this page from the wiki? If it was a mistake, the page can be brought back from this page\u2019s approval history.')) decide('approve');
               }}
             >
-              {removal ? 'Approve removal' : 'Approve move'}
+              {removal ? (op.loses.length ? 'Remove anyway' : 'Approve removal') : 'Approve move'}
             </button>
           )}
           <button className="btn reject" disabled={busy} onClick={() => decide('reject')}>
@@ -599,7 +610,7 @@ export default function PageView({
               busy={busy}
               decide={(action) =>
                 guarded(async () => {
-                  const d = await post(`/api/ops/${op.opId}`, { action, user });
+                  const d = await post(`/api/ops/${op.opId}`, { action, user, loseText: op.loses.length > 0 });
                   if (action === 'approve') router.push(d.path ? `/wiki/${d.path}` : '/wiki/index');
                 })
               }

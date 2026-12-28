@@ -1,3 +1,4 @@
+import { listFacts, missingFacts, settledAgainst } from '../keep';
 import { listPages, normalizePath, planMove, readPage, searchPages } from '../wiki';
 import { linkExtraSource, pendingMoveInto, chatPending, chatPendingOp, pendingOpsForPage, stageOp, supersedeOp, createChangeSet, createSource, pendingCounts, pendingForPage, stageContent, stagedContent, supersede } from '../proposals';
 import type { PendingSet } from '../types';
@@ -209,7 +210,7 @@ export const toolDefs: ToolDef[] = [
     name: 'remove_page',
     description:
       'Propose removing a page, for example after its content was merged into another page. ' +
-      'Only use this once the content lives somewhere else. Not done until a human approves.',
+      'Only use this once every fact on it is on another page, added there word for word. Not done until a human approves.',
     parameters: {
       type: 'object',
       properties: { path: { type: 'string' }, summary: { type: 'string', description: 'Why it can go, for the reviewer.' } },
@@ -226,6 +227,8 @@ export type ToolContext = {
   note: string; // the user message that triggered this run
   chatId?: string; // the chat conversation, so a follow-up message can revise its earlier suggestion
   changeSetId: number | null;
+  reason?: string; // why the change being made now is suggested, shown to the reviewer
+  removing?: Set<string>; // pages this run suggests removing
   proposed: Map<string, boolean>; // path -> isNew
   revising: Map<string, number>; // path -> earlier suggestion from this chat that this run replaces
   personalRead?: boolean; // a personal document was read; nothing may be suggested for the wiki in this run
@@ -249,6 +252,7 @@ function personalOwner(ctx: ToolContext): string {
 export const READ_TOOLS = new Set(['search_pages', 'current_time', 'list_pages', 'read_page', 'page_history', 'search_history', 'find_lost_text', 'search_documents', 'read_document']);
 
 async function ensureChangeSet(ctx: ToolContext, summary: string): Promise<number> {
+  ctx.reason = summary;
   if (ctx.changeSetId) return ctx.changeSetId;
   const note = ctx.note.slice(0, 400);
   // Each attached file is its own source; without files the chat message is the source
@@ -302,7 +306,7 @@ async function working(ctx: ToolContext, p: string): Promise<{ content: string; 
 
 // Stage text for a page; returns false when it matches the live page, so nothing is suggested there
 async function stage(ctx: ToolContext, csId: number, p: string, content: string, revising: number | null, isNew = false): Promise<boolean> {
-  const staged = await stageContent(csId, p, content);
+  const staged = await stageContent(csId, p, content, ctx.reason);
   if (revising !== null && !ctx.revising.has(p)) {
     supersede(revising, csId, p, ctx.user);
     ctx.revising.set(p, revising);
@@ -341,6 +345,29 @@ async function moveSuggestedPage(ctx: ToolContext, p: string, to: string, summar
   ctx.proposed.delete(p);
   return `Moved your suggested new page from "${p}" to "${to}". It is still a suggestion waiting for review.`;
 }
+
+// Every other page as it would read with this run's suggestions, without the pages it wants removed
+async function otherPages(ctx: ToolContext, except: string): Promise<string[]> {
+  const paths = new Set([...(await listPages()).map((p) => p.path), ...ctx.proposed.keys()]);
+  const out: string[] = [];
+  for (const p of paths) if (p !== except && !ctx.removing?.has(p) && ctx.access.visible(p)) out.push((await working(ctx, p)).content);
+  return out;
+}
+
+// The librarian only rearranges, so text it takes off a page has to be on a page already
+async function takesAway(ctx: ToolContext, p: string, gone: string, next: string): Promise<string | null> {
+  if (!ctx.librarian) return null;
+  const lost = missingFacts(gone, [next, ...(await otherPages(ctx, p))]);
+  if (!lost.length) return null;
+  return (
+    `Error: this would lose information. Found on no other page:\n${listFacts(lost)}\n` +
+    'Nothing was staged. Leave the text as it is, or first add it word for word where it belongs (append_to_page or create_page) and then call this again.'
+  );
+}
+
+const SETTLED = (why: string) => `Error: ${why}. Nothing was staged. Leave it as it is and do not try another way around; a person can ask for it if they want it.`;
+// A page the librarian splits off has to be worth opening
+const SPLIT_MIN = 300;
 
 const WITHDRAWN = (p: string) => `Your earlier suggestion for "${p}" is now withdrawn; the page stays as it is. Nothing is waiting for review there.`;
 
@@ -615,6 +642,8 @@ async function runToolAt(name: string, args: Record<string, any>, ctx: ToolConte
         const next = w.content.replace(oldText, () => newText);
         const lost = summaryProblem(w.content, next);
         if (lost) return `Error: ${lost} Use set_summary to change it. Nothing was staged.`;
+        const away = await takesAway(ctx, p, oldText, next);
+        if (away) return away;
         const csId = await ensureChangeSet(ctx, String(args.summary ?? 'Update page'));
         if (!(await stage(ctx, csId, p, next, w.revising))) return WITHDRAWN(p);
         return `Proposed change to "${p}". It is pending human review and not live yet.`;
@@ -698,6 +727,13 @@ async function runToolAt(name: string, args: Record<string, any>, ctx: ToolConte
         if (cited) return citationError(cited);
         const noSummary = summaryProblem(null, String(args.content ?? ''));
         if (noSummary) return `Error: ${noSummary} Start the content with "# Title", a blank line, then the summary paragraph. Nothing was staged.`;
+        if (ctx.librarian) {
+          const why = await settledAgainst('create', p);
+          if (why) return SETTLED(why);
+          const body = String(args.content ?? '').replace(/^#{1,6}\s.*$/gm, '').replace(/\s+/g, ' ').trim();
+          if (body.length < SPLIT_MIN && !(await listPages()).some((x) => x.path.startsWith(p + '/')))
+            return 'Error: this is too little text for a page of its own. Nothing was staged. Leave it on the page it is on; short passages on a parent page are fine.';
+        }
         const csId = await ensureChangeSet(ctx, String(args.summary ?? 'New page'));
         await stage(ctx, csId, p, String(args.content ?? ''), null, true);
         return `Proposed new page "${p}". It is pending human review and not live yet.`;
@@ -774,6 +810,10 @@ async function runToolAt(name: string, args: Record<string, any>, ctx: ToolConte
         }
         const cited = citesSource(ctx, summaryOf(next) ?? '', w.content);
         if (cited) return citationError(cited);
+        if (w.exists && !isFolder) {
+          const away = await takesAway(ctx, p, summaryOf(w.content) ?? '', next);
+          if (away) return away;
+        }
         const reason = String(args.reason ?? '') || (w.exists ? `Summary of ${p}` : `New section ${p}`);
         const csId = await ensureChangeSet(ctx, reason);
         if (!(await stage(ctx, csId, p, next, w.revising, !w.exists))) return WITHDRAWN(p);
@@ -798,27 +838,43 @@ async function runToolAt(name: string, args: Record<string, any>, ctx: ToolConte
         } catch (e: any) {
           return `Error: ${e.message}`;
         }
+        if (ctx.librarian) {
+          const why = await settledAgainst('move', p, to);
+          if (why) return SETTLED(why);
+        }
         const csId = await ensureChangeSet(ctx, String(args.summary ?? 'Move page'));
         if (ctx.chatId) {
           const earlier = chatPendingOp(ctx.chatId, ctx.user, p, csId);
           if (earlier) supersedeOp(earlier);
         }
-        stageOp(csId, 'move', p, to);
+        stageOp(csId, 'move', p, to, ctx.reason);
         ctx.proposed.set(p, false);
         return `Proposed moving "${p}" to "${to}". It is pending human review; until then keep using "${p}" for this page and any edits to it.`;
       }
       case 'remove_page': {
         const p = normalizePath(String(args.path ?? ''));
         if (p === 'index') return 'Error: the home page cannot be removed.';
-        if ((await readPage(p)) === null) return `No page at "${p}".`;
+        const text = await readPage(p);
+        if (text === null) return `No page at "${p}".`;
+        if (ctx.librarian) {
+          const why = await settledAgainst('remove', p);
+          if (why) return SETTLED(why);
+        }
+        const away = await takesAway(ctx, p, text, '');
+        if (away) return away;
+        const lost = missingFacts(text, await otherPages(ctx, p));
         const csId = await ensureChangeSet(ctx, String(args.summary ?? 'Remove page'));
         if (ctx.chatId) {
           const earlier = chatPendingOp(ctx.chatId, ctx.user, p, csId);
           if (earlier) supersedeOp(earlier);
         }
-        stageOp(csId, 'remove', p, null);
+        stageOp(csId, 'remove', p, null, ctx.reason);
         ctx.proposed.set(p, false);
-        return `Proposed removing "${p}". It is pending human review.`;
+        (ctx.removing ??= new Set()).add(p);
+        return (
+          `Proposed removing "${p}". It is pending human review.` +
+          (lost.length ? ` Tell the person that this is on no other page and would be lost with it, and offer to add it elsewhere:\n${listFacts(lost)}` : '')
+        );
       }
       default:
         return `Unknown tool ${name}.`;
